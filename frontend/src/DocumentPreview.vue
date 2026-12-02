@@ -1,13 +1,13 @@
 <template>
   <div class="doc-preview" ref="pvRoot">
-    <div v-if="loading" class="pv-hint">正在加载预览…</div>
-    <div v-if="error" class="pv-error">{{ error }}</div>
+    <div v-if="loading" class="pv-hint">{{ t('preview.loading') }}</div>
+    <div v-if="errorText" class="pv-error">{{ errorText }}</div>
 
     <!-- 引用片段：PDF/图片等无法脚本定位的格式，或文本匹配没命中时，
          把本次引用的原文片段放在预览顶部，保证点开就能看到被引用的内容 -->
     <div v-if="locateNote" class="pv-locate">
       <div class="pv-locate-title">
-        引用片段<span class="pv-locate-tip">{{ locateNote.reason }}</span>
+        {{ t('preview.locateTitle') }}<span class="pv-locate-tip">{{ locateReason }}</span>
       </div>
       <div class="pv-locate-text">{{ locateNote.text }}</div>
     </div>
@@ -59,7 +59,7 @@
           highlight-current
           @node-click="openChmPage"
         />
-        <div v-else class="pv-hint">该 CHM 没有可导航的目录</div>
+        <div v-else class="pv-hint">{{ t('preview.chmNoNav') }}</div>
       </div>
       <iframe
         v-if="chmUrl"
@@ -69,7 +69,7 @@
         :title="fileName"
         @load="scheduleLocate"
       ></iframe>
-      <div v-else class="pv-hint pv-chm-empty">请选择左侧目录中的页面</div>
+      <div v-else class="pv-hint pv-chm-empty">{{ t('preview.chmPickPage') }}</div>
     </div>
 
     <!-- Excel：exceljs 还原列宽、行高、字体、填充、边框与合并单元格 -->
@@ -84,7 +84,7 @@
           @click="switchSheet(i)"
         >{{ name }}</button>
       </div>
-      <div v-if="hint" class="pv-hint">{{ hint }}</div>
+      <div v-if="hintText" class="pv-hint">{{ hintText }}</div>
       <table v-if="curSheet && curSheet.rows.length" class="pv-sheet">
         <colgroup>
           <col v-for="(w, ci) in curSheet.cols" :key="ci" :style="{ width: w + 'px' }" />
@@ -97,11 +97,11 @@
           </tr>
         </tbody>
       </table>
-      <div v-else-if="!loading" class="pv-hint">该工作表没有可显示的数据</div>
+      <div v-else-if="!loading" class="pv-hint">{{ t('preview.sheetEmpty') }}</div>
     </div>
 
     <template v-else-if="!loading">
-      <div v-if="hint" class="pv-hint">{{ hint }}</div>
+      <div v-if="hintText" class="pv-hint">{{ hintText }}</div>
 
       <!-- CSV / 文本抽取出的制表符内容 -->
       <div v-if="rows.length" class="pv-scroll">
@@ -127,10 +127,13 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { renderAsync } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import { chmPageUrl, fetchChmLocate, fetchChmToc, fetchPreview, fetchRawText, fetchXlsJson, rawUrl } from './api.js'
 import { renderMarkdown } from './markdown.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   storageRef: { type: String, default: '' },
@@ -205,10 +208,17 @@ const docxHost = ref(null)
 const pptxHost = ref(null)
 const pptxViewer = ref(null)
 const loading = ref(false)
-const error = ref('')
+// 预览失败信息：来自接口的报错已按语言本地化，直接展示；其余为本地词条
+const error = ref(null)
+const errorText = computed(() => {
+  if (!error.value) return ''
+  return error.value.key ? t(error.value.key, error.value.params) : error.value.raw
+})
 const text = ref('')
 const rows = ref([])
-const hint = ref('')
+// 提示文案存词条 key + 参数，切换语言时可重新渲染
+const hint = ref(null)
+const hintText = computed(() => (hint.value ? t(hint.value.key, hint.value.params) : ''))
 const mdHtml = computed(() => (kind.value === 'markdown' ? renderMarkdown(text.value) : ''))
 
 // Excel 多工作表：xlsSheets 每项含列宽、行高与单元格样式，由 exceljs/SheetJS 转换而来
@@ -274,7 +284,7 @@ function parseTsv(raw) {
 async function fetchArrayBuffer(storageRef) {
   const res = await fetch(rawUrl(storageRef))
   if (!res.ok) {
-    throw new Error(`读取文件失败 (${res.status})`)
+    throw new Error(t('api.readFileFailed', { status: res.status }))
   }
   return res.arrayBuffer()
 }
@@ -283,7 +293,7 @@ async function renderDocx(storageRef) {
   const buffer = await fetchArrayBuffer(storageRef)
   await nextTick()
   if (!docxHost.value) {
-    throw new Error('预览容器未就绪')
+    throw new Error(t('preview.containerNotReady'))
   }
   docxHost.value.innerHTML = ''
   await renderAsync(buffer, docxHost.value, null, {
@@ -301,7 +311,7 @@ async function renderPptx(storageRef) {
   const buffer = await fetchArrayBuffer(storageRef)
   await nextTick()
   if (!pptxHost.value) {
-    throw new Error('预览容器未就绪')
+    throw new Error(t('preview.containerNotReady'))
   }
   // 按需加载：pptx-preview 依赖 echarts，体积较大，只有预览 PPT 时才拉取
   const { init } = await import('pptx-preview')
@@ -473,7 +483,7 @@ async function loadXlsx(storageRef) {
       if (!xlsSheets.value.length) throw new Error('未解析到工作表')
       sheetNames.value = xlsSheets.value.map((s) => s.name)
       switchSheet(0)
-      if (data.truncated) hint.value = `表格较大，仅显示前 ${XLSX_MAX_ROWS} 行、${XLSX_MAX_COLS} 列`
+      if (data.truncated) hint.value = { key: 'preview.tableTruncated', params: { rows: XLSX_MAX_ROWS, cols: XLSX_MAX_COLS } }
       return
     } catch (err) {
       console.warn('xls 样式解析失败，退回纯文本表格', err)
@@ -513,8 +523,8 @@ function switchSheet(index) {
   activeSheet.value = index
   const sheet = xlsSheets.value[index]
   hint.value = sheet && sheet.rows.length >= XLSX_MAX_ROWS
-    ? `表格较大，仅显示前 ${XLSX_MAX_ROWS} 行`
-    : ''
+    ? { key: 'preview.tableTruncatedRows', params: { rows: XLSX_MAX_ROWS } }
+    : null
 }
 
 /** 目录树中第一个可跳转的页面路径（优先用后端给出的 entry） */
@@ -535,7 +545,9 @@ async function loadChm(storageRef) {
     chmPath.value = entry
     chmUrl.value = chmPageUrl(storageRef, entry)
   } else {
-    hint.value = data.error ? `该 CHM 无法解析：${data.error}` : '该 CHM 未找到可显示的页面'
+    hint.value = data.error
+      ? { key: 'preview.chmParseFailed', params: { msg: data.error } }
+      : { key: 'preview.chmNoPage' }
   }
 }
 
@@ -546,10 +558,10 @@ function openChmPage(node) {
 }
 
 function reset() {
-  error.value = ''
+  error.value = null
   text.value = ''
   rows.value = []
-  hint.value = ''
+  hint.value = null
   sheetNames.value = []
   xlsSheets.value = []
   activeSheet.value = 0
@@ -599,48 +611,48 @@ async function load() {
       const table = e === 'tsv' ? parseCsv(raw, '\t') : parseCsv(raw, ',')
       if (table.length) {
         rows.value = table.slice(0, MAX_ROWS).map((r) => r.slice(0, MAX_COLS))
-        if (table.length > MAX_ROWS) hint.value = `表格较大，仅显示前 ${MAX_ROWS} 行`
+        if (table.length > MAX_ROWS) hint.value = { key: 'preview.tableTruncatedRows', params: { rows: MAX_ROWS } }
         return
       }
       text.value = raw
-      hint.value = '该表格未解析出结构化内容，以下为原始文本'
+      hint.value = { key: 'preview.plainGridHint' }
       return
     }
     if (k === 'markdown' || k === 'text') {
       text.value = await fetchRawText(props.storageRef)
       if (!text.value.trim()) {
-        text.value = '（文件内容为空）'
+        text.value = t('preview.emptyFile')
       }
       return
     }
     // 旧版 Office（doc/ppt 等）与未知类型：退化为服务端抽取的正文文本
     const data = await fetchPreview(props.storageRef)
-    text.value = data.content || '（无内容）'
+    text.value = data.content || t('preview.noContent')
     if (!data.ok) {
-      hint.value = '该文件无法直接预览，建议下载查看原版式'
+      hint.value = { key: 'preview.unsupported' }
     } else if (k === 'office') {
-      hint.value = '浏览器无法还原该 Office 格式，以下为抽取的正文文本；原版式请下载查看'
+      hint.value = { key: 'preview.officeFallback' }
       const table = parseTsv(text.value)
       if (table.length) {
         rows.value = table.slice(0, MAX_ROWS)
         text.value = ''
       }
     } else {
-      hint.value = '该类型暂无专用渲染器，以下为抽取的正文文本'
+      hint.value = { key: 'preview.genericFallback' }
     }
   } catch (e) {
     // Word/Excel 客户端渲染失败时退回服务端抽取文本，保证预览不空
     if (k === 'docx' || k === 'xlsx' || k === 'pptx') {
       try {
         const data = await fetchPreview(props.storageRef)
-        text.value = data.content || '（无内容）'
-        hint.value = '原版式渲染失败，以下为抽取的正文文本；原文件可下载查看'
-        error.value = ''
+        text.value = data.content || t('preview.noContent')
+        hint.value = { key: 'preview.renderFallback' }
+        error.value = null
       } catch (inner) {
-        error.value = inner.message || '预览失败'
+        error.value = { raw: inner.message || t('preview.failed') }
       }
     } else {
-      error.value = e.message || '预览失败'
+      error.value = { raw: e.message || t('preview.failed') }
     }
   } finally {
     loading.value = false
@@ -653,8 +665,12 @@ const hits = []
 let locateTimer = null
 // 定位请求序号：切页会再触发一次定位，异步返回的旧结果不能覆盖新结果
 let locateSeq = 0
-// 无法定位（PDF/图片等）或没命中时，在预览顶部展示的引用片段
+// 无法定位（PDF/图片等）或没命中时，在预览顶部展示的引用片段；
+// reasonKey/reasonParams 存词条而非成品文案，切换语言后说明文字随之更新
 const locateNote = ref(null)
+const locateReason = computed(
+  () => (locateNote.value ? t(locateNote.value.reasonKey, locateNote.value.reasonParams) : ''),
+)
 
 /** 清除上次高亮，把 mark 还原成普通文本 */
 function clearHit() {
@@ -773,7 +789,7 @@ async function locateInChm(root, snippet, patterns, seq) {
     if (seq !== locateSeq) return
     locateNote.value = {
       text: readableSnippet(snippet),
-      reason: ' · 该 CHM 没有可预览的页面，命中原文如下',
+      reasonKey: 'preview.reasonChmNoPage',
     }
     return
   }
@@ -793,9 +809,7 @@ async function locateInChm(root, snippet, patterns, seq) {
   }
   locateNote.value = {
     text: readableSnippet(snippet),
-    reason: target
-      ? ' · 已定位到相关页面，但未能精确高亮，命中原文如下'
-      : ' · 未在该 CHM 中找到该片段，命中原文如下',
+    reasonKey: target ? 'preview.reasonChmLoose' : 'preview.reasonChmMiss',
   }
 }
 
@@ -818,9 +832,8 @@ async function locateFragment() {
   if (!container) {
     locateNote.value = {
       text: readableSnippet(snippet),
-      reason: props.page > 0
-        ? ` · 已定位到第 ${props.page} 页，命中原文如下`
-        : ' · 该格式不支持自动定位，以下为命中的原文片段',
+      reasonKey: props.page > 0 ? 'preview.reasonPage' : 'preview.reasonUnsupported',
+      reasonParams: { page: props.page },
     }
     return
   }
@@ -837,13 +850,13 @@ async function locateFragment() {
     block.scrollIntoView({ block: 'center', behavior: 'smooth' })
     locateNote.value = {
       text: readableSnippet(snippet),
-      reason: ' · 已滚动到相关段落，命中原文如下',
+      reasonKey: 'preview.reasonBlock',
     }
     return
   }
   locateNote.value = {
     text: readableSnippet(snippet),
-    reason: ' · 未能在预览中定位到该片段，原文如下',
+    reasonKey: 'preview.reasonMiss',
   }
 }
 

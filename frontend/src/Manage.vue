@@ -1,8 +1,10 @@
 <script setup>
 import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import { auth, isLoggedIn, ui, clearSession } from './auth'
+import LangSwitch from './components/LangSwitch.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import {
   ingestTexts, uploadFiles, fetchUploads, downloadUrl,
@@ -17,6 +19,8 @@ import {
 } from './api'
 
 const emit = defineEmits(['back'])
+
+const { t } = useI18n()
 
 /** 管理操作前校验登录态：未登录则拉起全局登录对话框并中断操作。 */
 function requireAdmin() {
@@ -34,7 +38,7 @@ async function doLogout() {
     /* 令牌已失效，本地清理即可 */
   }
   clearSession()
-  ElMessage.success('已退出管理登录')
+  ElMessage.success(t('toast.loggedOut'))
   emit('back')
 }
 
@@ -75,7 +79,7 @@ async function loadKbs() {
       selectedKbId.value = kbs.value.length ? kbs.value[0].id : null
     }
   } catch (e) {
-    ElMessage.error('加载知识库失败：' + e.message)
+    ElMessage.error(t('toast.loadKbFailed', { msg: e.message }))
   } finally {
     kbLoading.value = false
   }
@@ -84,7 +88,7 @@ async function loadKbs() {
 /** 写库类操作前校验必须已选定目标知识库 */
 function requireKb() {
   if (selectedKbId.value == null) {
-    ElMessage.warning('请先选择目标知识库')
+    ElMessage.warning(t('toast.selectKbFirst'))
     return false
   }
   return true
@@ -94,17 +98,17 @@ async function doCreateKb() {
   if (!requireAdmin()) return
   const name = newKbName.value.trim()
   if (!name) {
-    ElMessage.warning('请输入知识库名称')
+    ElMessage.warning(t('toast.kbNameRequired'))
     return
   }
   try {
     await createKb(name, newKbDesc.value.trim())
     newKbName.value = ''
     newKbDesc.value = ''
-    ElMessage.success('已新建知识库')
+    ElMessage.success(t('toast.kbCreated'))
     await loadKbs()
   } catch (e) {
-    ElMessage.error('新建失败：' + e.message)
+    ElMessage.error(t('toast.createKbFailed', { msg: e.message }))
   }
 }
 
@@ -112,9 +116,9 @@ async function renameKb(row) {
   if (!requireAdmin()) return
   let name
   try {
-    const r = await ElMessageBox.prompt('新的知识库名称', '重命名知识库', {
+    const r = await ElMessageBox.prompt(t('manage.renameKbPrompt'), t('manage.renameKbTitle'), {
       inputValue: row.name,
-      inputValidator: (v) => (v && v.trim() ? true : '名称不能为空'),
+      inputValidator: (v) => (v && v.trim() ? true : t('manage.kbNameEmpty')),
     })
     name = r.value.trim()
   } catch {
@@ -122,10 +126,10 @@ async function renameKb(row) {
   }
   try {
     await updateKb(row.id, name, row.description)
-    ElMessage.success('已重命名')
+    ElMessage.success(t('toast.renamed'))
     await loadKbs()
   } catch (e) {
-    ElMessage.error('重命名失败：' + e.message)
+    ElMessage.error(t('toast.renameKbFailed', { msg: e.message }))
   }
 }
 
@@ -133,47 +137,62 @@ async function removeKb(row) {
   if (!requireAdmin()) return
   try {
     await ElMessageBox.confirm(
-      `确定删除知识库「${row.name}」吗？该库内的向量块与上传记录将一并清除，操作不可恢复。`,
-      '删除确认',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' }
+      t('manage.deleteKbConfirm', { name: row.name }),
+      t('common.deleteConfirmTitle'),
+      { type: 'warning', confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), confirmButtonClass: 'el-button--danger' }
     )
   } catch {
     return // 用户取消
   }
   try {
     const r = await deleteKb(row.id)
-    ElMessage.success(`已删除知识库（清理向量块 ${r.chunks} 个、上传记录 ${r.files} 条）`)
+    ElMessage.success(t('toast.kbDeleted', { chunks: r.chunks, files: r.files }))
     await loadKbs()
   } catch (e) {
-    ElMessage.error('删除失败：' + e.message)
+    ElMessage.error(t('toast.deleteFailed', { msg: e.message }))
   }
 }
 
 // ---------- 上传文件 / 写入知识库 ----------
 const fileList = ref([])
 const uploading = ref(false)
-const uploadStatus = ref('')
+// 上传状态存结构化数据而非成品文案，切换语言后按当前语言重新拼接
+const uploadStatus = ref(null)
+const uploadStatusText = computed(() => {
+  const s = uploadStatus.value
+  if (!s) return ''
+  if (s.kind === 'running') return t('manage.uploadStatusRunning', { count: s.count })
+  if (s.kind === 'done') {
+    const parts = [t('manage.uploadPartIngested', { count: s.ingested })]
+    if (s.skipped) parts.push(t('manage.uploadPartSkipped', { count: s.skipped }))
+    if (s.failed) parts.push(t('manage.uploadPartFailed', { count: s.failed }))
+    return t('manage.uploadStatusDone', { parts: parts.join(t('manage.uploadPartJoin')) })
+  }
+  return t('toast.uploadFailed', { msg: s.msg || t('toast.checkBackend') })
+})
 
 async function uploadAll() {
   if (!requireKb()) return
   const raws = fileList.value.map((f) => f.raw).filter(Boolean)
   if (!raws.length) {
-    ElMessage.warning('请先选择要上传的文件')
+    ElMessage.warning(t('toast.chooseFiles'))
     return
   }
   uploading.value = true
-  uploadStatus.value = `正在上传并解析 ${raws.length} 个文件，请耐心等待（大文件需较长时间）...`
+  uploadStatus.value = { kind: 'running', count: raws.length }
   try {
     const data = await uploadFiles(raws, selectedKbId.value)
-    const parts = [`写入 ${data.ingested} 个文本块`]
-    if (data.skipped) parts.push(`跳过重复 ${data.skipped} 个`)
-    if (data.failed) parts.push(`失败 ${data.failed} 个`)
-    uploadStatus.value = `完成：${parts.join('，')}`
-    ElMessage.success(uploadStatus.value)
+    uploadStatus.value = {
+      kind: 'done',
+      ingested: data.ingested,
+      skipped: data.skipped,
+      failed: data.failed,
+    }
+    ElMessage.success(uploadStatusText.value)
     fileList.value = []
   } catch (e) {
-    uploadStatus.value = '上传失败：' + (e.message || '请检查后端服务')
-    ElMessage.error(uploadStatus.value)
+    uploadStatus.value = { kind: 'error', msg: e.message }
+    ElMessage.error(uploadStatusText.value)
   } finally {
     uploading.value = false
   }
@@ -186,13 +205,13 @@ async function ingest() {
   if (!requireKb()) return
   const text = knowledgeText.value.trim()
   if (!text) {
-    ElMessage.warning('请先输入要写入知识库的内容')
+    ElMessage.warning(t('toast.inputTextRequired'))
     return
   }
   ingesting.value = true
   try {
     const data = await ingestTexts([text], selectedKbId.value)
-    ElMessage.success(`已写入 ${data.ingested} 个文本块`)
+    ElMessage.success(t('toast.ingested', { count: data.ingested }))
     knowledgeText.value = ''
   } catch (e) {
     ElMessage.error(e.message)
@@ -269,21 +288,22 @@ async function removeUpload(row) {
   if (!requireAdmin()) return
   try {
     await ElMessageBox.confirm(
-      `确定删除文件「${row.fileName}」吗？该文件生成的向量块、图谱与原文件将一并清除，操作不可恢复。`,
-      '删除确认',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' }
+      t('manage.deleteFileConfirm', { name: row.fileName }),
+      t('common.deleteConfirmTitle'),
+      { type: 'warning', confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), confirmButtonClass: 'el-button--danger' }
     )
   } catch {
     return // 用户取消
   }
   try {
     const r = await deleteUpload(row.id)
-    ElMessage.success(
-      `已删除文件（清理向量块 ${r.chunks} 个${r.fileDeleted ? '，原文件已删除' : ''}）`
-    )
+    ElMessage.success(t('toast.fileDeleted', {
+      chunks: r.chunks,
+      origin: r.fileDeleted ? t('toast.originRemoved') : '',
+    }))
     await loadUploads()
   } catch (e) {
-    ElMessage.error('删除失败：' + e.message)
+    ElMessage.error(t('toast.deleteFailed', { msg: e.message }))
   }
 }
 
@@ -294,10 +314,9 @@ async function rebuildPdfIndex() {
   if (!requireAdmin()) return
   try {
     await ElMessageBox.confirm(
-      '将重新解析所有已上传的 PDF 并重建向量块，使来源可定位到具体页码。'
-        + '文件较多时耗时较长（每个文本块都要调用 embedding），期间请保持页面打开。',
-      '重建 PDF 索引',
-      { type: 'warning', confirmButtonText: '开始重建', cancelButtonText: '取消' }
+      t('manage.rebuildPdfConfirm'),
+      t('manage.rebuildPdfTitle'),
+      { type: 'warning', confirmButtonText: t('manage.startRework'), cancelButtonText: t('common.cancel') }
     )
   } catch {
     return // 用户取消
@@ -305,10 +324,12 @@ async function rebuildPdfIndex() {
   reindexing.value = true
   try {
     const r = await reindexPdf()
-    const extra = `${r.skipped ? `，跳过 ${r.skipped}` : ''}${r.failed ? `，失败 ${r.failed}` : ''}`
-    ElMessage.success(`PDF 重建完成：共 ${r.total} 个，重建 ${r.reindexed} 个${extra}，写入 ${r.chunks} 块`)
+    const extra = `${r.skipped ? t('toast.extraSkipped', { count: r.skipped }) : ''}${r.failed ? t('toast.extraFailed', { count: r.failed }) : ''}`
+    ElMessage.success(t('toast.pdfReindexDone', {
+      total: r.total, reindexed: r.reindexed, extra, chunks: r.chunks,
+    }))
   } catch (e) {
-    ElMessage.error('重建失败：' + e.message)
+    ElMessage.error(t('toast.pdfReindexFailed', { msg: e.message }))
   } finally {
     reindexing.value = false
   }
@@ -321,10 +342,9 @@ async function rebuildImageIndex() {
   if (!requireAdmin()) return
   try {
     await ElMessageBox.confirm(
-      '将重新解析所有已上传文档并抽取其中的图片，供「图片长廊」浏览。'
-        + '可重复执行，已抽过的会先清空再重抽；文件较多时耗时较长，期间请保持页面打开。',
-      '提取图片',
-      { type: 'warning', confirmButtonText: '开始提取', cancelButtonText: '取消' }
+      t('manage.extractConfirm'),
+      t('manage.extractTitle'),
+      { type: 'warning', confirmButtonText: t('manage.startExtract'), cancelButtonText: t('common.cancel') }
     )
   } catch {
     return // 用户取消
@@ -332,10 +352,10 @@ async function rebuildImageIndex() {
   extractingImages.value = true
   try {
     const r = await extractImages()
-    const extra = `${r.skipped ? `，跳过 ${r.skipped}` : ''}${r.failed ? `，失败 ${r.failed}` : ''}`
-    ElMessage.success(`图片提取完成：扫描 ${r.files} 个文件，抽取 ${r.images} 张${extra}`)
+    const extra = `${r.skipped ? t('toast.extraSkipped', { count: r.skipped }) : ''}${r.failed ? t('toast.extraFailed', { count: r.failed }) : ''}`
+    ElMessage.success(t('toast.imagesExtracted', { files: r.files, images: r.images, extra }))
   } catch (e) {
-    ElMessage.error('提取失败：' + e.message)
+    ElMessage.error(t('toast.extractFailed', { msg: e.message }))
   } finally {
     extractingImages.value = false
   }
@@ -354,19 +374,18 @@ async function runImageOcr() {
     const st = await fetchOcrStatus()
     pending = st.pending || 0
     if (!pending) {
-      ElMessage.success('所有图片都已识别过，无需重复执行')
+      ElMessage.success(t('toast.ocrAllDone'))
       return
     }
   } catch (e) {
-    ElMessage.error('读取 OCR 状态失败：' + e.message)
+    ElMessage.error(t('toast.ocrStatusFailed', { msg: e.message }))
     return
   }
   try {
     await ElMessageBox.confirm(
-      `将对 ${pending} 张尚未识别的图片调用百炼 OCR 逐张识别（会产生接口调用费用），`
-        + '任务在后台执行，可随时关掉页面，进度会保留。是否继续？',
-      '图片 OCR',
-      { type: 'warning', confirmButtonText: '开始识别', cancelButtonText: '取消' }
+      t('manage.ocrConfirm', { count: pending }),
+      t('manage.ocrTitle'),
+      { type: 'warning', confirmButtonText: t('manage.startOcr'), cancelButtonText: t('common.cancel') }
     )
   } catch {
     return // 用户取消
@@ -380,7 +399,7 @@ async function runImageOcr() {
     pollOcr()
   } catch (e) {
     ocrRunning.value = false
-    ElMessage.error('启动 OCR 失败：' + e.message)
+    ElMessage.error(t('toast.ocrStartFailed', { msg: e.message }))
   }
 }
 
@@ -398,13 +417,13 @@ function pollOcr() {
       }
       ocrRunning.value = false
       if (st.failed) {
-        ElMessage.warning(`图片 OCR 结束：成功 ${st.done} 张，失败 ${st.failed} 张（可再次点击重试）`)
+        ElMessage.warning(t('toast.ocrPartial', { done: st.done, failed: st.failed }))
       } else {
-        ElMessage.success(`图片 OCR 完成：共识别 ${st.done} 张`)
+        ElMessage.success(t('toast.ocrDone', { count: st.done }))
       }
     } catch (e) {
       ocrRunning.value = false
-      ElMessage.error('查询 OCR 进度失败：' + e.message)
+      ElMessage.error(t('toast.ocrPollFailed', { msg: e.message }))
     }
   }, 2000)
 }
@@ -418,10 +437,9 @@ async function rebuildImageVectorIndex() {
   if (!requireAdmin()) return
   try {
     await ElMessageBox.confirm(
-      '将把已识别文字的图片重新写入向量库（会重算图片文本的向量，图片较多时可能需要十几分钟）。'
-        + '完成后问答检索可直接命中图片并展示缩略图。是否继续？',
-      '重建图片索引',
-      { type: 'warning', confirmButtonText: '开始重建', cancelButtonText: '取消' }
+      t('manage.reindexImagesConfirm'),
+      t('manage.reindexImagesTitle'),
+      { type: 'warning', confirmButtonText: t('common.startRebuild'), cancelButtonText: t('common.cancel') }
     )
   } catch {
     return
@@ -429,9 +447,9 @@ async function rebuildImageVectorIndex() {
   reindexingImages.value = true
   try {
     const r = await reindexImages()
-    ElMessage.success(`图片索引重建完成：写入 ${r.indexed} 张图片`)
+    ElMessage.success(t('toast.imagesReindexed', { count: r.indexed }))
   } catch (e) {
-    ElMessage.error('重建图片索引失败：' + e.message)
+    ElMessage.error(t('toast.reindexImagesFailed', { msg: e.message }))
   } finally {
     reindexingImages.value = false
   }
@@ -499,20 +517,20 @@ async function promoteToKnowledge(row) {
   try {
     const data = await addAnswerToKnowledge(row.id, selectedKbId.value)
     if (data.status === 'added') {
-      ElMessage.success('已加入知识库')
+      ElMessage.success(t('toast.addedToKb'))
       row.knowledgeAdded = true
     } else if (data.status === 'skipped') {
       row.knowledgeAdded = true
-      ElMessage.info('该问答已加入过知识库')
+      ElMessage.info(t('toast.alreadyInKb'))
     } else if (data.status === 'notfound') {
-      ElMessage.warning('记录不存在')
+      ElMessage.warning(t('toast.recordNotFound'))
     } else if (data.status === 'empty') {
-      ElMessage.warning('问题或回答为空，无法入库')
+      ElMessage.warning(t('toast.recordEmpty'))
     } else {
-      ElMessage.info('处理完成')
+      ElMessage.info(t('toast.promoteDone'))
     }
   } catch (e) {
-    ElMessage.error('加入知识库失败：' + (e.message || '请检查后端服务'))
+    ElMessage.error(t('toast.addToKbFailed', { msg: e.message || t('toast.checkBackend') }))
   } finally {
     promotingId.value = null
   }
@@ -533,7 +551,9 @@ const dirEnabled = computed(() => (dirImportSettings.value ? dirImportSettings.v
 // 路径输入提示：配置了白名单目录时提示仅允许其自身及子目录
 const dirBaseHint = computed(() => {
   const base = dirImportSettings.value && dirImportSettings.value.baseDir
-  return base ? `仅允许导入 ${base} 及其子目录` : '例如：/data/knowledge 或 D:\\knowledge'
+  return base
+    ? t('manage.dirPathHintAllowed', { base })
+    : t('manage.dirPathHintExample')
 })
 const dirProgress = ref(0)
 const dirStats = ref({ done: 0, success: 0, failed: 0, skipped: 0, total: 0 })
@@ -572,7 +592,7 @@ async function startDirImportAll() {
   if (!requireKb()) return
   const path = dirPath.value.trim()
   if (!path) {
-    ElMessage.warning('请输入服务器目录绝对路径')
+    ElMessage.warning(t('toast.dirPathRequired'))
     return
   }
   const extensions = dirExts.value
@@ -607,9 +627,9 @@ async function pollDirImport(jobId) {
       stopDirPoll()
       dirImporting.value = false
       dirFinished.value = true
-      const parts = [`成功 ${p.success}`, `失败 ${p.failed}`]
-      if (p.skipped) parts.push(`跳过重复 ${p.skipped}`)
-      ElMessage.success(`目录导入完成：${parts.join('，')}（共 ${p.total}）`)
+      const parts = [t('manage.dirStatSuccess', { count: p.success }), t('manage.dirStatFailed', { count: p.failed })]
+      if (p.skipped) parts.push(t('manage.dirStatSkipped', { count: p.skipped }))
+      ElMessage.success(t('toast.dirImportDone', { parts: parts.join(t('manage.uploadPartJoin')), total: p.total }))
     }
   } catch (e) {
     stopDirPoll()
@@ -624,27 +644,28 @@ const dirProgressStatus = computed(() => (dirFinished.value ? 'success' : 'undef
 <template>
   <div class="manage-page">
     <div class="m-header">
-      <h1 class="m-title">ROMeo 知识库管理</h1>
+      <h1 class="m-title">{{ t('manage.title') }}</h1>
       <div class="m-header-right">
+        <LangSwitch />
         <template v-if="isLoggedIn()">
-          <span class="admin-chip" :title="'管理员：' + auth.username">{{ auth.username }}</span>
-          <el-button text @click="ui.pwdVisible = true">修改密码</el-button>
-          <el-button text @click="doLogout">退出</el-button>
+          <span class="admin-chip" :title="t('header.adminChip', { name: auth.username })">{{ auth.username }}</span>
+          <el-button text @click="ui.pwdVisible = true">{{ t('header.changePassword') }}</el-button>
+          <el-button text @click="doLogout">{{ t('header.logout') }}</el-button>
         </template>
-        <el-button type="primary" plain @click="emit('back')">返回问答</el-button>
+        <el-button type="primary" plain @click="emit('back')">{{ t('header.backToQa') }}</el-button>
       </div>
     </div>
 
     <el-tabs v-model="activeTab" type="border-card" class="manage-tabs" @tab-click="onTabClick">
       <!-- 知识库更新 -->
-      <el-tab-pane label="知识库更新" name="kb">
+      <el-tab-pane :label="t('manage.tabs.kb')" name="kb">
         <el-card shadow="never" class="m-card" body-class="m-card-body">
           <div class="kb-select-row">
-            <span class="kb-select-label">目标知识库</span>
-            <el-select v-model="selectedKbId" placeholder="请选择目标知识库" style="width: 260px">
+            <span class="kb-select-label">{{ t('manage.targetKb') }}</span>
+            <el-select v-model="selectedKbId" :placeholder="t('manage.selectKb')" style="width: 260px">
               <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
             </el-select>
-            <span class="kb-select-hint">上传的文件与粘贴的文本将写入该知识库</span>
+            <span class="kb-select-hint">{{ t('manage.kbHintUpload') }}</span>
           </div>
           <el-upload
             v-model:file-list="fileList"
@@ -655,130 +676,130 @@ const dirProgressStatus = computed(() => (dirFinished.value ? 'success' : 'undef
             accept=".pdf,.doc,.docx,.txt,.html,.htm,.md,.markdown,.mhtml,.mht,.chm,.ppt,.pptx,.xls,.xlsx,.xlsm,.csv,.epub,.mobi,.azw,.azw3"
           >
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
-            <div class="el-upload__text">将文件拖到此处，或 <em>点击选择</em></div>
+            <div class="el-upload__text">{{ t('manage.dropFile') }}</div>
             <template #tip>
-              <div class="el-upload__tip">支持 PDF、Word、Excel（xls/xlsx/xlsm/csv）、Text、HTML、Markdown、MHTML/MHT、CHM、PowerPoint、EPUB、MOBI、AZW/AZW3 等格式，可多选</div>
+              <div class="el-upload__tip">{{ t('manage.uploadTip') }}</div>
             </template>
           </el-upload>
           <div class="upload-actions">
             <el-button type="primary" :loading="uploading" @click="uploadAll">
-              {{ uploading ? '正在上传...' : '开始上传' }}
+              {{ uploading ? t('manage.uploading') : t('manage.startUpload') }}
             </el-button>
           </div>
-          <div v-if="uploadStatus" class="upload-status">{{ uploadStatus }}</div>
+          <div v-if="uploadStatus" class="upload-status">{{ uploadStatusText }}</div>
 
           <el-divider>
-            <span class="divider-text">或粘贴文本</span>
+            <span class="divider-text">{{ t('manage.orPaste') }}</span>
           </el-divider>
           <el-input
             v-model="knowledgeText"
             type="textarea"
             :rows="8"
             resize="none"
-            placeholder="在此粘贴一段知识文本，点击“写入知识库”后即可在问答中使用"
+            :placeholder="t('manage.pastePlaceholder')"
           />
           <el-button class="ingest-btn" type="success" :loading="ingesting" @click="ingest">
-            写入知识库
+            {{ t('manage.writeToKb') }}
           </el-button>
         </el-card>
       </el-tab-pane>
 
       <!-- 目录导入 -->
-      <el-tab-pane label="目录导入" name="dir">
+      <el-tab-pane :label="t('manage.tabs.dir')" name="dir">
         <el-alert
           v-if="dirImportSettings && !dirImportSettings.enabled"
           type="warning"
           show-icon
           :closable="false"
-          title="目录导入功能未开放"
-          :description="'请在服务器配置 rag.dir-import.enabled=true 后重启生效'"
+          :title="t('manage.dirDisabledTitle')"
+          :description="t('manage.dirDisabledDesc')"
           class="dir-alert"
         />
         <el-card shadow="never" class="m-card">
           <div class="kb-select-row">
-            <span class="kb-select-label">目标知识库</span>
-            <el-select v-model="selectedKbId" placeholder="请选择目标知识库" style="width: 260px" :disabled="dirImporting">
+            <span class="kb-select-label">{{ t('manage.targetKb') }}</span>
+            <el-select v-model="selectedKbId" :placeholder="t('manage.selectKb')" style="width: 260px" :disabled="dirImporting">
               <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
             </el-select>
-            <span class="kb-select-hint">导入的文件将写入该知识库</span>
+            <span class="kb-select-hint">{{ t('manage.kbHintDir') }}</span>
           </div>
           <div class="dir-field">
-            <div class="dir-label">目录绝对路径</div>
+            <div class="dir-label">{{ t('manage.dirPath') }}</div>
             <el-input v-model="dirPath" :placeholder="dirBaseHint" :disabled="dirImporting || !dirEnabled" clearable />
           </div>
           <div class="dir-field">
-            <div class="dir-label">扩展名过滤（逗号分隔，留空用默认支持的全部格式）</div>
-            <el-input v-model="dirExts" placeholder="例如：pdf,docx,md" :disabled="dirImporting || !dirEnabled" clearable />
+            <div class="dir-label">{{ t('manage.dirExts') }}</div>
+            <el-input v-model="dirExts" :placeholder="t('manage.dirExtsPlaceholder')" :disabled="dirImporting || !dirEnabled" clearable />
           </div>
           <div class="dir-field">
-            <el-checkbox v-model="dirRecursive" :disabled="dirImporting || !dirEnabled">包含子目录</el-checkbox>
+            <el-checkbox v-model="dirRecursive" :disabled="dirImporting || !dirEnabled">{{ t('manage.dirRecursive') }}</el-checkbox>
           </div>
           <div class="dir-actions">
             <el-button v-if="!dirImporting" type="warning" :disabled="!dirEnabled" @click="startDirImportAll">
-              开始导入
+              {{ t('manage.startImport') }}
             </el-button>
-            <el-button v-else type="danger" plain @click="closeDirImport">取消导入</el-button>
+            <el-button v-else type="danger" plain @click="closeDirImport">{{ t('manage.cancelImport') }}</el-button>
           </div>
           <div v-if="dirImporting" class="dir-running">
             <el-progress :percentage="dirProgress" :status="dirProgressStatus" />
             <div class="dir-stat">
-              已处理 {{ dirStats.done }}/{{ dirStats.total }} ｜ 成功 {{ dirStats.success }}<template v-if="dirStats.skipped"> ｜ 跳过重复 {{ dirStats.skipped }}</template> ｜ 失败 {{ dirStats.failed }}
+              {{ t('manage.dirStatProcessed', { done: dirStats.done, total: dirStats.total }) }} ｜ {{ t('manage.dirStatSuccess', { count: dirStats.success }) }}<template v-if="dirStats.skipped"> ｜ {{ t('manage.dirStatSkipped', { count: dirStats.skipped }) }}</template> ｜ {{ t('manage.dirStatFailed', { count: dirStats.failed }) }}
             </div>
-            <div v-if="dirCurrent" class="dir-current">当前：{{ dirCurrent }}</div>
+            <div v-if="dirCurrent" class="dir-current">{{ t('manage.dirCurrent', { name: dirCurrent }) }}</div>
           </div>
-          <div v-if="dirImporting" class="dir-hint">正在导入，请勿离开本页…</div>
-          <div v-if="dirFinished" class="dir-hint dir-done">导入完成，可在「上传记录」中查看。</div>
+          <div v-if="dirImporting" class="dir-hint">{{ t('manage.dirRunningHint') }}</div>
+          <div v-if="dirFinished" class="dir-hint dir-done">{{ t('manage.dirDone') }}</div>
           <div v-if="dirErrors.length" class="dir-errors">
-            <div class="dir-errors-title">错误明细（截断显示）：</div>
+            <div class="dir-errors-title">{{ t('manage.dirErrorsTitle') }}</div>
             <div v-for="(e, i) in dirErrors.slice(0, 20)" :key="i" class="dir-error">{{ e }}</div>
           </div>
         </el-card>
       </el-tab-pane>
 
       <!-- 上传记录 -->
-      <el-tab-pane label="上传记录" name="uploads">
+      <el-tab-pane :label="t('manage.tabs.uploads')" name="uploads">
         <div class="uploads-toolbar">
-          <el-select v-model="uploadKbId" placeholder="全部知识库" clearable style="width: 200px"
+          <el-select v-model="uploadKbId" :placeholder="t('common.allKbs')" clearable style="width: 200px"
                      @change="handleSearch">
             <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
           </el-select>
-          <el-input v-model="searchKeyword" placeholder="按文件名 / 用户名 / 上传 IP 搜索" clearable
+          <el-input v-model="searchKeyword" :placeholder="t('manage.searchUploads')" clearable
                     style="width: 320px" @keyup.enter="handleSearch" />
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button v-if="searchKeyword || uploadKbId != null" @click="clearSearch">重置</el-button>
-          <span class="uploads-total">共 {{ total }} 条</span>
+          <el-button type="primary" @click="handleSearch">{{ t('common.search') }}</el-button>
+          <el-button v-if="searchKeyword || uploadKbId != null" @click="clearSearch">{{ t('common.reset') }}</el-button>
+          <span class="uploads-total">{{ t('manage.total', { total }) }}</span>
           <el-button type="warning" plain :loading="reindexing" style="margin-left: auto"
-                     @click="rebuildPdfIndex">重建 PDF 索引</el-button>
+                     @click="rebuildPdfIndex">{{ t('manage.rebuildPdf') }}</el-button>
           <el-button type="warning" plain :loading="extractingImages"
-                     @click="rebuildImageIndex">提取图片</el-button>
+                     @click="rebuildImageIndex">{{ t('manage.extractImages') }}</el-button>
           <el-button type="warning" plain :loading="ocrRunning" @click="runImageOcr">
-            {{ ocrRunning ? `识别中 ${ocrDone}/${ocrTotal}` : '图片 OCR' }}
+            {{ ocrRunning ? t('manage.ocrRunning', { done: ocrDone, total: ocrTotal }) : t('manage.imageOcr') }}
           </el-button>
           <el-button type="warning" plain :loading="reindexingImages"
-                     @click="rebuildImageVectorIndex">重建图片索引</el-button>
-          <el-button type="primary" plain @click="loadUploads">刷新</el-button>
+                     @click="rebuildImageVectorIndex">{{ t('manage.rebuildImageIndex') }}</el-button>
+          <el-button type="primary" plain @click="loadUploads">{{ t('common.refresh') }}</el-button>
         </div>
         <el-table :data="uploads" v-loading="recordsLoading" border height="55vh" stripe>
-          <el-table-column prop="id" label="ID" width="70" align="center" />
-          <el-table-column prop="fileName" label="文件名" min-width="200" show-overflow-tooltip />
-          <el-table-column label="知识库" width="160" show-overflow-tooltip>
+          <el-table-column prop="id" :label="t('manage.col.id')" width="70" align="center" />
+          <el-table-column prop="fileName" :label="t('manage.col.fileName')" min-width="200" show-overflow-tooltip />
+          <el-table-column :label="t('manage.col.kb')" width="160" show-overflow-tooltip>
             <template #default="{ row }">{{ row.kbId == null ? '-' : (kbNameMap[row.kbId] || '#' + row.kbId) }}</template>
           </el-table-column>
-          <el-table-column label="大小" width="110" align="center">
+          <el-table-column :label="t('manage.col.size')" width="110" align="center">
             <template #default="{ row }">{{ formatSize(row.fileSize) }}</template>
           </el-table-column>
-          <el-table-column prop="contentType" label="类型" width="150" show-overflow-tooltip />
-          <el-table-column prop="uploadIp" label="上传 IP" width="160" show-overflow-tooltip />
-          <el-table-column prop="username" label="用户" width="120" />
-          <el-table-column prop="createdAt" label="上传时间" width="180" />
-          <el-table-column label="操作" width="200" align="center">
+          <el-table-column prop="contentType" :label="t('manage.col.type')" width="150" show-overflow-tooltip />
+          <el-table-column prop="uploadIp" :label="t('manage.col.uploadIp')" width="160" show-overflow-tooltip />
+          <el-table-column prop="username" :label="t('manage.col.user')" width="120" />
+          <el-table-column prop="createdAt" :label="t('manage.col.uploadedAt')" width="180" />
+          <el-table-column :label="t('manage.col.actions')" width="200" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" @click="preview(row)">预览</el-button>
-              <el-button link type="primary" @click="download(row)">下载</el-button>
-              <el-button v-if="kbDeleteEnabled" link type="danger" @click="removeUpload(row)">删除</el-button>
+              <el-button link type="primary" @click="preview(row)">{{ t('common.preview') }}</el-button>
+              <el-button link type="primary" @click="download(row)">{{ t('common.download') }}</el-button>
+              <el-button v-if="kbDeleteEnabled" link type="danger" @click="removeUpload(row)">{{ t('common.delete') }}</el-button>
             </template>
           </el-table-column>
-          <template #empty><span>暂无上传记录</span></template>
+          <template #empty><span>{{ t('manage.emptyUploads') }}</span></template>
         </el-table>
         <div class="uploads-pager">
           <el-pagination background layout="total, sizes, prev, pager, next, jumper"
@@ -787,43 +808,43 @@ const dirProgressStatus = computed(() => (dirFinished.value ? 'success' : 'undef
                          @current-change="page = $event; loadUploads()"
                          @size-change="size = $event; handleSizeChange()" />
         </div>
-        <div v-if="!kbDeleteEnabled" class="kb-hint">删除功能未开放（配置 rag.kb.delete-enabled=true 后重启可开启）</div>
+        <div v-if="!kbDeleteEnabled" class="kb-hint">{{ t('manage.deleteDisabled') }}</div>
       </el-tab-pane>
 
       <!-- 问答记录 -->
-      <el-tab-pane label="问答记录" name="qa">
+      <el-tab-pane :label="t('manage.tabs.qa')" name="qa">
         <div class="kb-select-row">
-          <span class="kb-select-label">沉淀到</span>
-          <el-select v-model="selectedKbId" placeholder="请选择目标知识库" style="width: 260px">
+          <span class="kb-select-label">{{ t('manage.promoteTo') }}</span>
+          <el-select v-model="selectedKbId" :placeholder="t('manage.selectKb')" style="width: 260px">
             <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
           </el-select>
-          <span class="kb-select-hint">「加入知识库」的问答将写入该知识库</span>
+          <span class="kb-select-hint">{{ t('manage.kbHintPromote') }}</span>
         </div>
         <div class="uploads-toolbar">
-          <el-input v-model="qSearchKeyword" placeholder="按问题 / 回答 / 用户名 / IP 搜索" clearable
+          <el-input v-model="qSearchKeyword" :placeholder="t('manage.searchQuestions')" clearable
                     style="width: 320px" @keyup.enter="qSearch" />
-          <el-button type="primary" @click="qSearch">查询</el-button>
-          <el-button v-if="qSearchKeyword" @click="qClearSearch">重置</el-button>
-          <span class="uploads-total">共 {{ qTotal }} 条</span>
-          <el-button type="primary" plain style="margin-left: auto" @click="loadQuestions">刷新</el-button>
+          <el-button type="primary" @click="qSearch">{{ t('common.search') }}</el-button>
+          <el-button v-if="qSearchKeyword" @click="qClearSearch">{{ t('common.reset') }}</el-button>
+          <span class="uploads-total">{{ t('manage.total', { total: qTotal }) }}</span>
+          <el-button type="primary" plain style="margin-left: auto" @click="loadQuestions">{{ t('common.refresh') }}</el-button>
         </div>
         <el-table :data="questions" v-loading="questionsLoading" border height="46vh" stripe
                   highlight-current-row @row-click="(row) => selectedQA = row">
-          <el-table-column prop="id" label="ID" width="70" align="center" />
-          <el-table-column prop="question" label="问题" min-width="220" show-overflow-tooltip />
-          <el-table-column prop="answer" label="回答" min-width="260" show-overflow-tooltip />
-          <el-table-column prop="ip" label="IP" width="160" show-overflow-tooltip />
-          <el-table-column prop="username" label="用户" width="120" />
-          <el-table-column label="提问时间" width="180">
+          <el-table-column prop="id" :label="t('manage.col.id')" width="70" align="center" />
+          <el-table-column prop="question" :label="t('manage.col.question')" min-width="220" show-overflow-tooltip />
+          <el-table-column prop="answer" :label="t('manage.col.answer')" min-width="260" show-overflow-tooltip />
+          <el-table-column prop="ip" :label="t('manage.col.ip')" width="160" show-overflow-tooltip />
+          <el-table-column prop="username" :label="t('manage.col.user')" width="120" />
+          <el-table-column :label="t('manage.col.askedAt')" width="180">
             <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="130" align="center" fixed="right">
+          <el-table-column :label="t('manage.col.actions')" width="130" align="center" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.knowledgeAdded" size="small" type="success" plain disabled>已入知识库</el-button>
-              <el-button v-else size="small" type="primary" plain :loading="promotingId === row.id" @click="promoteToKnowledge(row)">加入知识库</el-button>
+              <el-button v-if="row.knowledgeAdded" size="small" type="success" plain disabled>{{ t('manage.inKb') }}</el-button>
+              <el-button v-else size="small" type="primary" plain :loading="promotingId === row.id" @click="promoteToKnowledge(row)">{{ t('manage.addToKb') }}</el-button>
             </template>
           </el-table-column>
-          <template #empty><span>暂无问答记录</span></template>
+          <template #empty><span>{{ t('manage.emptyQuestions') }}</span></template>
         </el-table>
         <div class="uploads-pager">
           <el-pagination background layout="total, sizes, prev, pager, next, jumper"
@@ -833,53 +854,53 @@ const dirProgressStatus = computed(() => (dirFinished.value ? 'success' : 'undef
                          @size-change="qSize = $event; qSizeChange()" />
         </div>
         <div v-if="selectedQA" class="qa-preview">
-          <div class="qa-preview-head">回答预览 <span class="qa-preview-clear" @click="selectedQA = null">关闭 ×</span></div>
-          <div class="qa-preview-q">问：{{ selectedQA.question }}</div>
-          <div class="qa-preview-a">答：{{ selectedQA.answer }}</div>
+          <div class="qa-preview-head">{{ t('manage.qaPreview') }} <span class="qa-preview-clear" @click="selectedQA = null">{{ t('common.close') }} ×</span></div>
+          <div class="qa-preview-q">{{ t('manage.qaQuestion', { question: selectedQA.question }) }}</div>
+          <div class="qa-preview-a">{{ t('manage.qaAnswer', { answer: selectedQA.answer }) }}</div>
         </div>
       </el-tab-pane>
 
       <!-- 知识库管理 -->
-      <el-tab-pane label="知识库管理" name="kbmanage">
+      <el-tab-pane :label="t('manage.tabs.kbManage')" name="kbmanage">
         <el-card shadow="never" class="m-card">
           <div class="kb-create-row">
-            <el-input v-model="newKbName" placeholder="知识库名称（必填，需唯一）" style="width: 240px" clearable
+            <el-input v-model="newKbName" :placeholder="t('manage.kbNamePlaceholder')" style="width: 240px" clearable
                       @keyup.enter="doCreateKb" />
-            <el-input v-model="newKbDesc" placeholder="描述（选填）" style="width: 320px" clearable
+            <el-input v-model="newKbDesc" :placeholder="t('manage.kbDescPlaceholder')" style="width: 320px" clearable
                       @keyup.enter="doCreateKb" />
-            <el-button type="primary" @click="doCreateKb">新建知识库</el-button>
-            <el-button plain :loading="kbLoading" style="margin-left: auto" @click="loadKbs">刷新</el-button>
+            <el-button type="primary" @click="doCreateKb">{{ t('manage.createKb') }}</el-button>
+            <el-button plain :loading="kbLoading" style="margin-left: auto" @click="loadKbs">{{ t('common.refresh') }}</el-button>
           </div>
           <el-table :data="kbs" v-loading="kbLoading" border stripe>
-            <el-table-column prop="id" label="ID" width="80" align="center" />
-            <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
-            <el-table-column prop="description" label="描述" min-width="260" show-overflow-tooltip>
+            <el-table-column prop="id" :label="t('manage.col.id')" width="80" align="center" />
+            <el-table-column prop="name" :label="t('manage.col.name')" min-width="180" show-overflow-tooltip />
+            <el-table-column prop="description" :label="t('manage.col.description')" min-width="260" show-overflow-tooltip>
               <template #default="{ row }">{{ row.description || '-' }}</template>
             </el-table-column>
-            <el-table-column label="创建时间" width="180">
+            <el-table-column :label="t('manage.col.createdAt')" width="180">
               <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="160" align="center" fixed="right">
+            <el-table-column :label="t('manage.col.actions')" width="160" align="center" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" @click="renameKb(row)">改名</el-button>
-                <el-button v-if="kbDeleteEnabled" link type="danger" @click="removeKb(row)">删除</el-button>
+                <el-button link type="primary" @click="renameKb(row)">{{ t('common.rename') }}</el-button>
+                <el-button v-if="kbDeleteEnabled" link type="danger" @click="removeKb(row)">{{ t('common.delete') }}</el-button>
               </template>
             </el-table-column>
-            <template #empty><span>暂无知识库</span></template>
+            <template #empty><span>{{ t('manage.emptyKbs') }}</span></template>
           </el-table>
-          <div v-if="!kbDeleteEnabled" class="kb-hint">删除功能未开放（配置 rag.kb.delete-enabled=true 后重启可开启）</div>
-          <div v-else class="kb-hint">删除知识库会一并清除该库内的向量块与上传记录，操作不可恢复。</div>
+          <div v-if="!kbDeleteEnabled" class="kb-hint">{{ t('manage.deleteDisabled') }}</div>
+          <div v-else class="kb-hint">{{ t('manage.kbDeleteHint') }}</div>
         </el-card>
       </el-tab-pane>
     </el-tabs>
 
     <!-- 文件内容预览：右侧抽屉打开（与对话页来源预览一致），按文件类型选择渲染方式 -->
-    <el-drawer v-model="previewDrawer" :title="`文件预览：${previewFileName}`" direction="rtl" size="60%"
+    <el-drawer v-model="previewDrawer" :title="t('manage.filePreviewTitle', { name: previewFileName })" direction="rtl" size="60%"
                class="preview-drawer">
       <DocumentPreview :storage-ref="previewStorageRef" :file-name="previewFileName" />
       <template #footer>
-        <el-button @click="previewDrawer = false">关闭</el-button>
-        <el-button type="primary" @click="download({ storageRef: previewStorageRef })">下载原文件</el-button>
+        <el-button @click="previewDrawer = false">{{ t('common.close') }}</el-button>
+        <el-button type="primary" @click="download({ storageRef: previewStorageRef })">{{ t('manage.downloadOriginal') }}</el-button>
       </template>
     </el-drawer>
   </div>

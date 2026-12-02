@@ -1,5 +1,6 @@
 package benguo.ragkb.controller;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.RequireAdmin;
 import benguo.ragkb.config.UnauthorizedException;
 import benguo.ragkb.service.AdminAuthService;
@@ -27,6 +28,7 @@ public class AdminAuthController {
     private static final String PREFIX = "Bearer ";
 
     private final AdminAuthService authService;
+    private final Messages messages;
 
     /** 登录：{username, password} → {token, username, displayName, expireAt}；失败 401。 */
     @PostMapping("/login")
@@ -35,7 +37,7 @@ public class AdminAuthController {
         String password = body == null ? null : body.get("password");
         Map<String, Object> result = authService.login(username, password);
         if (result == null) {
-            throw new UnauthorizedException("用户名或密码错误");
+            throw new UnauthorizedException(messages.get("auth.login.failed"));
         }
         return result;
     }
@@ -56,7 +58,7 @@ public class AdminAuthController {
                 ? authorization.substring(PREFIX.length()).trim() : null;
         String username = authService.authenticate(token);
         if (username == null) {
-            throw new UnauthorizedException("登录已过期，请重新登录");
+            throw new UnauthorizedException(messages.get("auth.session.expired"));
         }
         return Map.of("username", username);
     }
@@ -71,7 +73,7 @@ public class AdminAuthController {
                                               @RequestBody(required = false) Map<String, String> body) {
         String username = (String) request.getAttribute("adminUser");
         if (username == null) {
-            throw new UnauthorizedException("请先登录");
+            throw new UnauthorizedException(messages.get("auth.login.required"));
         }
         String oldPassword = body == null ? null : body.get("oldPassword");
         String newPassword = body == null ? null : body.get("newPassword");

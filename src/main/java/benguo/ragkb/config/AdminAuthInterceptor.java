@@ -20,6 +20,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
     private static final String PREFIX = "Bearer ";
 
     private final AdminAuthService authService;
+    private final Messages messages;
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -35,7 +36,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
             username = authService.authenticate(auth.substring(PREFIX.length()).trim());
         }
         if (username == null) {
-            throw new UnauthorizedException("请先登录后执行管理操作");
+            throw new UnauthorizedException(messages.get("auth.admin.required"));
         }
         // 将管理员用户名透传，供业务层记录操作人（当前未使用，保留扩展）。
         request.setAttribute("adminUser", username);

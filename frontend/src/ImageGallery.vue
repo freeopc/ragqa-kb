@@ -10,14 +10,14 @@
     <div class="ig">
       <div class="ig-head">
         <div class="ig-title">
-          图片长廊
-          <span v-if="total" class="ig-count">共 {{ total }} 张</span>
+          {{ t('gallery.title') }}
+          <span v-if="total" class="ig-count">{{ t('gallery.total', { total }) }}</span>
         </div>
         <div class="ig-tools">
           <el-select
             v-model="kbId"
             clearable
-            placeholder="全部知识库"
+            :placeholder="t('common.allKbs')"
             size="small"
             style="width: 150px"
             @change="reload"
@@ -28,7 +28,7 @@
             v-model="sourceRef"
             clearable
             filterable
-            placeholder="全部来源文档"
+            :placeholder="t('gallery.allSources')"
             size="small"
             style="width: 240px"
             @change="reload"
@@ -44,18 +44,17 @@
             v-model="keyword"
             size="small"
             clearable
-            placeholder="搜索来源、图片名或图片文字"
+            :placeholder="t('gallery.searchPlaceholder')"
             style="width: 200px"
             @input="onSearchInput"
           />
-          <el-button size="small" :loading="loading" @click="reload">刷新</el-button>
+          <el-button size="small" :loading="loading" @click="reload">{{ t('common.refresh') }}</el-button>
         </div>
       </div>
 
-      <div v-if="error" class="ig-error">{{ error }}</div>
+      <div v-if="errorText" class="ig-error">{{ errorText }}</div>
       <div v-else-if="!loading && !items.length" class="ig-empty">
-        还没有抽取到图片。上传带图片的 PDF / Word / PPT / CHM 后会自动出现在这里；
-        存量文档可在管理页点「提取图片」补建。
+        {{ t('gallery.empty') }}
       </div>
 
       <div v-else ref="scroller" class="ig-scroll" @scroll="onScroll">
@@ -67,15 +66,15 @@
             @click="openViewer(i)"
           >
             <img :src="rawUrl(it.storageRef)" :alt="it.sourceName" loading="lazy" class="ig-img" />
-            <button type="button" class="ig-open" @click.stop="openSource(it)">原文</button>
+            <button type="button" class="ig-open" @click.stop="openSource(it)">{{ t('gallery.origin') }}</button>
             <div class="ig-meta">
               <span class="ig-src" :title="it.sourceName">{{ it.sourceName }}</span>
-              <span v-if="it.page" class="ig-page">第 {{ it.page }} 页</span>
+              <span v-if="it.page" class="ig-page">{{ t('gallery.page', { page: it.page }) }}</span>
             </div>
           </div>
         </div>
-        <div v-if="loading" class="ig-more">加载中…</div>
-        <div v-else-if="items.length >= total" class="ig-more">已经到底了</div>
+        <div v-if="loading" class="ig-more">{{ t('gallery.loadMore') }}</div>
+        <div v-else-if="items.length >= total" class="ig-more">{{ t('gallery.allLoaded') }}</div>
       </div>
 
       <el-image-viewer
@@ -92,7 +91,10 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { fetchImages, fetchImageSources, rawUrl } from './api.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -118,7 +120,9 @@ const items = ref([])
 const total = ref(0)
 const page = ref(0)
 const loading = ref(false)
-const error = ref('')
+// 错误文案存「词条 key + 参数」，切换语言后仍能按当前语言重新渲染
+const error = ref(null)
+const errorText = computed(() => (error.value ? t(error.value.key, error.value.params) : ''))
 const viewerIndex = ref(-1)
 const scroller = ref(null)
 
@@ -143,7 +147,7 @@ function reload() {
   items.value = []
   total.value = 0
   page.value = 0
-  error.value = ''
+  error.value = null
   loadSources()
   loadMore()
 }
@@ -176,7 +180,7 @@ async function loadMore() {
     total.value = res.total || 0
     items.value = items.value.concat(res.items || [])
   } catch (e) {
-    error.value = `图片加载失败：${e.message}`
+    error.value = { key: 'gallery.loadFailed', params: { msg: e.message } }
   } finally {
     loading.value = false
   }
@@ -197,7 +201,7 @@ function onSearchInput() {
     items.value = []
     total.value = 0
     page.value = 0
-    error.value = ''
+    error.value = null
     loadMore()
   }, 350)
 }

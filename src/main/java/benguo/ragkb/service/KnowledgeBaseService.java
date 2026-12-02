@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.SqliteVecProperties;
 import benguo.ragkb.entity.KnowledgeBase;
 import benguo.ragkb.entity.ImageAssetRecord;
@@ -57,6 +58,8 @@ public class KnowledgeBaseService implements ApplicationRunner {
     private final SqliteVecProperties sqliteVecProperties;
     private final GraphStore graphStore;
     private final FileStorageService fileStorage;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 向量库后端类型：sqlitevec | pgvector，决定存量归集的 SQL 写法 */
     @Value("${rag.vectorstore.type:pgvector}")
@@ -92,10 +95,10 @@ public class KnowledgeBaseService implements ApplicationRunner {
     public KnowledgeBase create(String name, String description) {
         String n = name == null ? "" : name.trim();
         if (n.isEmpty()) {
-            throw new IllegalArgumentException("知识库名称不能为空");
+            throw new IllegalArgumentException(messages.get("kb.name.empty"));
         }
         if (knowledgeBaseRepository.existsByName(n)) {
-            throw new IllegalArgumentException("知识库名称已存在：" + n);
+            throw new IllegalArgumentException(messages.get("kb.name.exists", n));
         }
         KnowledgeBase kb = new KnowledgeBase();
         kb.setName(n);
@@ -106,12 +109,12 @@ public class KnowledgeBaseService implements ApplicationRunner {
     /** 修改知识库名称/描述（名称/描述为空则保持原值）。 */
     public KnowledgeBase update(Long id, String name, String description) {
         KnowledgeBase kb = knowledgeBaseRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("知识库不存在：" + id));
+                .orElseThrow(() -> new IllegalArgumentException(messages.get("kb.not-found", id)));
         if (name != null && !name.isBlank()) {
             String n = name.trim();
             if (!n.equals(kb.getName())) {
                 if (knowledgeBaseRepository.existsByName(n)) {
-                    throw new IllegalArgumentException("知识库名称已存在：" + n);
+                    throw new IllegalArgumentException(messages.get("kb.name.exists", n));
                 }
                 kb.setName(n);
             }
@@ -139,10 +142,10 @@ public class KnowledgeBaseService implements ApplicationRunner {
      */
     public Map<String, Object> delete(Long id) {
         if (!deleteEnabled) {
-            throw new IllegalStateException("知识库删除功能未开放，请先在服务器配置 rag.kb.delete-enabled=true");
+            throw new IllegalStateException(messages.get("kb.delete.disabled"));
         }
         KnowledgeBase kb = knowledgeBaseRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("知识库不存在：" + id));
+                .orElseThrow(() -> new IllegalArgumentException(messages.get("kb.not-found", id)));
         int chunks = countChunks(id);
         vectorStore.delete(kbFilter(id));
         // 图谱与该库同生共死：清掉其文本块节点与失去引用的实体（未启用图谱时为空操作）
@@ -171,7 +174,7 @@ public class KnowledgeBaseService implements ApplicationRunner {
      */
     public Map<String, Object> deleteUploadFile(Long fileId) {
         if (!deleteEnabled) {
-            throw new IllegalStateException("文件删除功能未开放，请先在服务器配置 rag.kb.delete-enabled=true");
+            throw new IllegalStateException(messages.get("kb.file-delete.disabled"));
         }
         UploadFileRecord record = uploadFileRepository.findById(fileId)
                 .orElseThrow(() -> new IllegalArgumentException("上传记录不存在：" + fileId));

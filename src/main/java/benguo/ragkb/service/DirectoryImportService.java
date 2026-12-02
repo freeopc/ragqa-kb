@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -48,6 +49,8 @@ public class DirectoryImportService {
     private String dirImportBaseDir;
 
     private final RagService ragService;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 正在运行或已结束的导入任务，key 为 jobId */
     private final ConcurrentHashMap<String, JobProgress> jobs = new ConcurrentHashMap<>();
@@ -61,8 +64,9 @@ public class DirectoryImportService {
         }
     });
 
-    public DirectoryImportService(RagService ragService) {
+    public DirectoryImportService(RagService ragService, Messages messages) {
         this.ragService = ragService;
+        this.messages = messages;
     }
 
     /**
@@ -88,7 +92,7 @@ public class DirectoryImportService {
         ensureAllowed(dirPath);
         Path dir = Paths.get(dirPath);
         if (!Files.isDirectory(dir)) {
-            throw new IllegalArgumentException("目录不存在或不可读: " + dirPath);
+            throw new IllegalArgumentException(messages.get("dir.not-found", dirPath));
         }
         Set<String> exts = normalizeExts(extensions);
         List<Path> files = scan(dir, exts, recursive);
@@ -111,13 +115,13 @@ public class DirectoryImportService {
      */
     private void ensureAllowed(String dirPath) {
         if (!dirImportEnabled) {
-            throw new IllegalStateException("目录导入功能未开放，请先在服务器配置 rag.dir-import.enabled=true");
+            throw new IllegalStateException(messages.get("dir.import.disabled"));
         }
         if (StringUtils.hasText(dirImportBaseDir)) {
             Path base = Paths.get(dirImportBaseDir).toAbsolutePath().normalize();
             Path target = Paths.get(dirPath).toAbsolutePath().normalize();
             if (!target.startsWith(base)) {
-                throw new IllegalArgumentException("仅允许导入目录 " + base + " 及其子目录下的内容");
+                throw new IllegalArgumentException(messages.get("dir.import.outside-base", base));
             }
         }
     }
@@ -167,7 +171,7 @@ public class DirectoryImportService {
                     .sorted()
                     .forEach(result::add);
         } catch (IOException e) {
-            throw new IllegalStateException("扫描目录失败: " + e.getMessage(), e);
+            throw new IllegalStateException(messages.get("dir.scan.failed", e.getMessage()), e);
         }
         return result;
     }

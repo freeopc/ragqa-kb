@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.entity.ImageAssetRecord;
 import benguo.ragkb.repository.ImageAssetRepository;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -46,6 +47,8 @@ public class ImageOcrService {
     private final FileStorageService fileStorage;
     private final ImageIndexService imageIndexService;
     private final ObjectMapper objectMapper;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     @Value("${rag.ocr.enabled:true}")
     private boolean enabled;
@@ -97,13 +100,13 @@ public class ImageOcrService {
     /** 启动一次后台识别任务（limit > 0 时只处理前 limit 张，便于先小批量试跑）。 */
     public Map<String, Object> start(int limit) {
         if (!enabled) {
-            throw new IllegalStateException("OCR 未启用（rag.ocr.enabled=false）");
+            throw new IllegalStateException(messages.get("ocr.disabled"));
         }
         if (!StringUtils.hasText(apiKey)) {
-            throw new IllegalStateException("未配置 DASHSCOPE_API_KEY，无法调用 OCR");
+            throw new IllegalStateException(messages.get("ocr.no-key"));
         }
         if (!running.compareAndSet(false, true)) {
-            throw new IllegalStateException("已有一个识别任务在运行，请等它结束");
+            throw new IllegalStateException(messages.get("ocr.busy"));
         }
         try {
             List<Long> ids = imageAssetRepository.findPendingIds();

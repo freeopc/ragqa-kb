@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.entity.KnowledgeBase;
 import benguo.ragkb.entity.UploadFileRecord;
 import benguo.ragkb.graph.GraphStore;
@@ -33,6 +34,8 @@ public class LegacyGraphCleanupService {
     private final KnowledgeBaseService knowledgeBaseService;
     private final UploadFileRepository uploadFileRepository;
     private final FileStorageService fileStorage;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /**
      * 执行清理（可重复调用）。
@@ -42,13 +45,13 @@ public class LegacyGraphCleanupService {
      */
     public Map<String, Object> cleanup(Long kbId) {
         if (!graphStore.enabled()) {
-            throw new IllegalStateException("图谱功能未启用，无需清理");
+            throw new IllegalStateException(messages.get("graph.disabled"));
         }
         List<KnowledgeBase> targets = knowledgeBaseService.list();
         if (kbId != null) {
             targets = targets.stream().filter(kb -> kbId.equals(kb.getId())).toList();
             if (targets.isEmpty()) {
-                throw new IllegalArgumentException("知识库不存在：" + kbId);
+                throw new IllegalArgumentException(messages.get("graph.kb.not-found", kbId));
             }
         }
         int relinked = 0;

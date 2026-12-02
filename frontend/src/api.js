@@ -3,6 +3,20 @@ const BASE = '/kb/api/rag'
 
 // 管理用户会话（登录令牌）相关工具
 import { getToken, clearSession, ui } from './auth'
+import { locale, translate } from './i18n'
+
+/**
+ * 后端按 Accept-Language 决定返回文案的语言。
+ * EventSource 无法自定义请求头，SSE 接口改用 lang 查询参数（见 langQuery）。
+ */
+function langHeaders(extra) {
+  return { 'Accept-Language': locale.value, ...(extra || {}) }
+}
+
+/** SSE 等无法带请求头的接口用查询参数声明语言 */
+function langQuery() {
+  return `&lang=${encodeURIComponent(locale.value)}`
+}
 
 // 当前会话 ID：多会话模式下由用户选择/新建决定，可变（不再是页面级固定值）。
 // 新建会话前为 null，切到某会话则赋值其 conversationId。
@@ -17,7 +31,7 @@ function withUser(options = {}) {
 }
 
 async function request(url, options) {
-  const res = await fetch(url, options)
+  const res = await fetch(url, { ...options, headers: langHeaders(options?.headers) })
   if (!res.ok) {
     let detail = res.statusText
     try {
@@ -32,7 +46,7 @@ async function request(url, options) {
       clearSession()
       ui.loginVisible = true
     }
-    throw new Error(`请求失败 (${res.status}): ${detail}`)
+    throw new Error(translate('api.requestFailed', { status: res.status, detail }))
   }
   return res.json()
 }
@@ -182,7 +196,8 @@ export function askQuestionStream(question, onChunk, kbId, onSources) {
   const cid = getConversationId() || 'temp'
   const kb = kbId != null ? `&kbId=${encodeURIComponent(kbId)}` : ''
   return new Promise((resolve, reject) => {
-    const es = new EventSource(`${BASE}/chat/stream?question=${encodeURIComponent(question)}&conversationId=${cid}${kb}`)
+    let errored = false
+    const es = new EventSource(`${BASE}/chat/stream?question=${encodeURIComponent(question)}&conversationId=${cid}${kb}${langQuery()}`)
     es.onmessage = (e) => {
       // 后端把每个 token 包成 JSON 下发（值以 { 开头，抑制 EventSource 按 SSE 规范剥离
       // data: 值前导空格，避免英文空格丢失，如 Idon'tknow.）。此处取出还原后的原始 token。
@@ -197,12 +212,20 @@ export function askQuestionStream(question, onChunk, kbId, onSources) {
         if (onSources) onSources(payload.sources)
         return
       }
+      // 生成过程出错时服务端补发 {error:"..."}（业务异常在流内下传，不再返回 500）
+      if (payload && payload.error) {
+        errored = true
+        es.close()
+        reject(new Error(payload.error))
+        return
+      }
       const text = payload ? payload.t : e.data
       if (text) onChunk(text)
     }
     es.onerror = () => {
       // 无条件关闭并结束，避免 EventSource 在连接失败时自动重连（每次重连都会重新跑完整 RAG 链路）
       es.close()
+      if (errored) return
       resolve()
     }
   })
@@ -223,7 +246,7 @@ export async function uploadFiles(files, kbId) {
   const fd = new FormData()
   ;[...files].forEach((f) => fd.append('files', f))
   if (kbId != null) fd.append('kbId', kbId)
-  const res = await fetch(`${BASE}/upload`, { method: 'POST', body: fd })
+  const res = await fetch(`${BASE}/upload`, { method: 'POST', body: fd, headers: langHeaders() })
   let data = {}
   try {
     data = await res.json()
@@ -231,7 +254,7 @@ export async function uploadFiles(files, kbId) {
     /* 非 JSON 响应 */
   }
   if (!res.ok) {
-    throw new Error(data.error || `上传失败 (${res.status})`)
+    throw new Error(data.error || translate('api.uploadFailed', { status: res.status }))
   }
   return data
 }
@@ -355,25 +378,28 @@ export function rawUrl(storageRef) {
 
 /** CHM 目录树（后端解析 CHM 内置 hhc 得到 {items, entry}） */
 export async function fetchChmToc(storageRef) {
-  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/chm-toc`)
+  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/chm-toc`, { headers: langHeaders() })
   if (!res.ok) {
-    throw new Error(`读取 CHM 目录失败 (${res.status})`)
+    throw new Error(translate('api.chmTocFailed', { status: res.status }))
   }
   return res.json()
 }
 
 /** CHM 内按片段查找页面：返回命中的页面相对路径（找不到为空串） */
 export async function fetchChmLocate(storageRef, snippet) {
-  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/chm-locate?q=${encodeURIComponent(snippet)}`)
+  const res = await fetch(
+    `${BASE}/file/${encodeURIComponent(storageRef)}/chm-locate?q=${encodeURIComponent(snippet)}`,
+    { headers: langHeaders() },
+  )
   if (!res.ok) {
-    throw new Error(`CHM 定位失败 (${res.status})`)
+    throw new Error(translate('api.chmLocateFailed', { status: res.status }))
   }
   return res.json()
 }
 
 /** .xls 老格式的样式化预览数据（后端 POI 解析成与 exceljs 相同的渲染模型） */
 export async function fetchXlsJson(storageRef) {
-  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/xls-json`)
+  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/xls-json`, { headers: langHeaders() })
   let data = {}
   try {
     data = await res.json()
@@ -381,7 +407,7 @@ export async function fetchXlsJson(storageRef) {
     /* 非 JSON 响应 */
   }
   if (!res.ok || data.error) {
-    throw new Error(data.error || `读取 xls 失败 (${res.status})`)
+    throw new Error(data.error || translate('api.xlsReadFailed', { status: res.status }))
   }
   return data
 }
@@ -394,16 +420,19 @@ export function chmPageUrl(storageRef, pagePath) {
 
 /** 取原文件文本内容（纯文本类文件用，保留原始换行） */
 export async function fetchRawText(storageRef) {
-  const res = await fetch(rawUrl(storageRef))
+  const res = await fetch(rawUrl(storageRef), { headers: langHeaders() })
   if (!res.ok) {
-    throw new Error(`读取文件失败 (${res.status})`)
+    throw new Error(translate('api.readFileFailed', { status: res.status }))
   }
   return res.text()
 }
 
 /** 预览上传文件正文文本 */
 export async function fetchPreview(storageRef) {
-  const res = await fetch(`${BASE}/file/${encodeURIComponent(storageRef)}/preview?maxLen=20000`)
+  const res = await fetch(
+    `${BASE}/file/${encodeURIComponent(storageRef)}/preview?maxLen=20000`,
+    { headers: langHeaders() },
+  )
   let data = {}
   try {
     data = await res.json()
@@ -411,7 +440,7 @@ export async function fetchPreview(storageRef) {
     /* 忽略非 JSON */
   }
   if (!res.ok) {
-    throw new Error(data.error || `预览失败 (${res.status})`)
+    throw new Error(data.error || translate('api.previewFailed', { status: res.status }))
   }
   return data
 }
@@ -427,10 +456,10 @@ export function startDirImport(path, extensions, recursive, kbId) {
 
 /** 查询目录导入任务进度 */
 export async function fetchDirImport(jobId) {
-  const res = await fetch(`${BASE}/dir/import/${encodeURIComponent(jobId)}`)
+  const res = await fetch(`${BASE}/dir/import/${encodeURIComponent(jobId)}`, { headers: langHeaders() })
   if (!res.ok) {
-    if (res.status === 404) throw new Error('导入任务不存在')
-    throw new Error(`查询进度失败 (${res.status})`)
+    if (res.status === 404) throw new Error(translate('api.dirJobNotFound'))
+    throw new Error(translate('api.dirProgressFailed', { status: res.status }))
   }
   return res.json()
 }

@@ -1,5 +1,6 @@
 package benguo.ragkb.controller;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.RequireAdmin;
 import benguo.ragkb.service.DirectoryImportService;
 import benguo.ragkb.service.KnowledgeBaseService;
@@ -44,6 +45,8 @@ public class RagController {
     private final LegacyGraphCleanupService legacyGraphCleanupService;
     private final benguo.ragkb.service.ChmService chmService;
     private final benguo.ragkb.service.XlsPreviewService xlsPreviewService;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     @GetMapping("/chat")
     public Map<String, String> chat(@RequestParam String question,
@@ -61,11 +64,16 @@ public class RagController {
     public reactor.core.publisher.Flux<String> chatStream(@RequestParam String question,
                                                           @RequestParam(required = false, defaultValue = "default") String conversationId,
                                                           @RequestParam(required = false) Long kbId,
+                                                          @RequestParam(required = false) String lang,
                                                           HttpServletRequest request,
                                                           jakarta.servlet.http.HttpServletResponse response) {
         // 告知代理层不要缓冲 SSE 流，保证浏览器能逐字收到（否则 vite/http-proxy 会整块缓冲后一次性 flush）
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache");
+        // EventSource 不能自定义请求头，语言改由 lang 查询参数传入；
+        // 提示词在 stream() 里同步拼装，所以这里设置线程本地 Locale 即可命中
+        Locale locale = Messages.localeOf(lang);
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(locale);
         String ip = clientIp(request);
         String username = StringUtils.hasText(request.getHeader("X-User-Name"))
                 ? request.getHeader("X-User-Name") : "anonymous";
@@ -76,7 +84,23 @@ public class RagController {
         return ragService.stream(question, conversationId, ip, username, kbId)
                 .map(ev -> ev.token() != null
                         ? wrapSsePayload(ev.token())
-                        : wrapSourcesPayload(ev.sources()));
+                        : wrapSourcesPayload(ev.sources()))
+                // 响应已按 text/event-stream 建立，异常不能再走 @RestControllerAdvice 的 JSON 分支
+                // （那样会因 No converter for Map with text/event-stream 变成 500）。这里在流内
+                // 补发一条 {error:"..."} 后正常结束，前端据此提示失败原因。
+                .onErrorResume(e -> {
+                    log.error("流式问答失败: {}", e.toString(), e);
+                    return reactor.core.publisher.Flux.just(wrapErrorPayload(messages.get(locale, "chat.failed")));
+                });
+    }
+
+    /** 流内错误事件：与 token 一样包成 JSON，前端识别 error 字段后提示用户 */
+    private static String wrapErrorPayload(String message) {
+        try {
+            return SSE_OM.writeValueAsString(java.util.Map.of("error", message));
+        } catch (Exception e) {
+            return "{\"error\":\"\"}";
+        }
     }
 
     private static final com.fasterxml.jackson.databind.ObjectMapper SSE_OM = new com.fasterxml.jackson.databind.ObjectMapper();

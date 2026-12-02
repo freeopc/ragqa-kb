@@ -1,8 +1,10 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import { isLoggedIn } from './auth'
+import LangSwitch from './components/LangSwitch.vue'
 import {
   fetchKbs,
   fetchGraphStatus,
@@ -19,6 +21,8 @@ import {
 } from './graphLayout'
 
 const emit = defineEmits(['back'])
+
+const { t, te } = useI18n()
 
 /**
  * compact 模式下只保留「关键词 + 画布 + 详情」，供回答来源抽屉内嵌使用：
@@ -52,22 +56,47 @@ const canvasBox = ref(null)
  */
 const canvas = reactive({ w: W, h: H })
 
+/**
+ * 实体类型 → 配色。key 同时收录中英文类型名：历史数据是中文类型，
+ * 英文环境下若抽取按英文类型名落库也能命中同一套配色。
+ */
 const TYPE_COLORS = {
-  设备: '#409eff',
-  部件: '#66b1ff',
-  参数: '#e6a23c',
-  故障: '#f56c6c',
-  原因: '#f78989',
-  解决方案: '#67c23a',
-  组织: '#909399',
-  人物: '#b88230',
-  软件: '#7a5af8',
-  文档: '#3fb1a8',
-  概念: '#8d99ae',
+  设备: '#409eff', Device: '#409eff',
+  部件: '#66b1ff', Component: '#66b1ff',
+  参数: '#e6a23c', Parameter: '#e6a23c',
+  故障: '#f56c6c', Fault: '#f56c6c',
+  原因: '#f78989', Cause: '#f78989',
+  解决方案: '#67c23a', Solution: '#67c23a',
+  组织: '#909399', Organization: '#909399',
+  人物: '#b88230', Person: '#b88230',
+  软件: '#7a5af8', Software: '#7a5af8',
+  文档: '#3fb1a8', Document: '#3fb1a8',
+  概念: '#8d99ae', Concept: '#8d99ae',
+}
+
+/** 已知实体类型 → 词条键；类型名来自图谱数据，取不到词条时原样展示 */
+const TYPE_KEYS = {
+  设备: 'device', Device: 'device',
+  部件: 'component', Component: 'component',
+  参数: 'parameter', Parameter: 'parameter',
+  故障: 'fault', Fault: 'fault',
+  原因: 'cause', Cause: 'cause',
+  解决方案: 'solution', Solution: 'solution',
+  组织: 'organization', Organization: 'organization',
+  人物: 'person', Person: 'person',
+  软件: 'software', Software: 'software',
+  文档: 'document', Document: 'document',
+  概念: 'concept', Concept: 'concept',
 }
 
 function color(type) {
   return TYPE_COLORS[type] || TYPE_COLORS['概念']
+}
+
+/** 实体类型的展示名：已知类型按当前语言翻译，未知类型保持数据原样 */
+function typeLabel(type) {
+  const key = TYPE_KEYS[type]
+  return key && te(`graph.type.${key}`) ? t(`graph.type.${key}`) : type
 }
 
 function nodeOf(name) {
@@ -106,7 +135,7 @@ async function loadKbs() {
   try {
     kbs.value = await fetchKbs()
   } catch (e) {
-    ElMessage.error('加载知识库失败：' + e.message)
+    ElMessage.error(t('toast.loadKbFailed', { msg: e.message }))
   }
 }
 
@@ -115,7 +144,7 @@ async function loadStatus() {
   try {
     status.value = await fetchGraphStatus()
   } catch (e) {
-    ElMessage.error('读取图谱状态失败：' + e.message)
+    ElMessage.error(t('toast.graphStatusFailed', { msg: e.message }))
   } finally {
     statusLoading.value = false
   }
@@ -124,7 +153,7 @@ async function loadStatus() {
 async function doSearch() {
   const kw = keyword.value.trim()
   if (!kw) {
-    ElMessage.warning('请输入实体名称或关键词')
+    ElMessage.warning(t('toast.graphKeywordRequired'))
     return
   }
   loading.value = true
@@ -137,10 +166,10 @@ async function doSearch() {
     hovered.value = null
     layoutGraph(graph.nodes, graph.edges, canvas.w, canvas.h)
     if (!graph.nodes.length) {
-      ElMessage.info('没有匹配到实体，可先执行「重建图谱」补建存量数据')
+      ElMessage.info(t('toast.graphNoMatch'))
     }
   } catch (e) {
-    ElMessage.error('图谱查询失败：' + e.message)
+    ElMessage.error(t('toast.graphSearchFailed', { msg: e.message }))
   } finally {
     loading.value = false
   }
@@ -170,9 +199,9 @@ function onNodePressEnd(node) {
 async function doRebuild() {
   try {
     await ElMessageBox.confirm(
-      '将重新解析已上传文件并由大模型抽取实体关系，在后台串行执行（每个文本块一次模型调用），可能持续较久。是否继续？',
-      '重建图谱',
-      { type: 'warning', confirmButtonText: '开始重建', cancelButtonText: '取消' }
+      t('graph.rebuildConfirm'),
+      t('graph.rebuildTitle'),
+      { type: 'warning', confirmButtonText: t('graph.startRebuild'), cancelButtonText: t('common.cancel') }
     )
   } catch {
     return
@@ -181,12 +210,12 @@ async function doRebuild() {
   try {
     const r = await rebuildGraph(kbId.value, 10)
     if (r.status === 'started') {
-      ElMessage.success(`已提交后台重建，共 ${r.files} 个文件，稍后刷新状态查看结果`)
+      ElMessage.success(t('toast.graphRebuildStarted', { files: r.files }))
     } else {
-      ElMessage.warning('图谱功能未启用，无法重建')
+      ElMessage.warning(t('toast.graphDisabled'))
     }
   } catch (e) {
-    ElMessage.error('重建失败：' + e.message)
+    ElMessage.error(t('toast.graphRebuildFailed', { msg: e.message }))
   } finally {
     rebuilding.value = false
   }
@@ -195,20 +224,20 @@ async function doRebuild() {
 async function doClear() {
   if (kbId.value == null) return
   try {
-    await ElMessageBox.confirm('将删除该知识库的全部图谱节点与关系（不影响向量库），是否继续？',
-      '清空图谱', { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(t('graph.clearConfirm'),
+      t('graph.clearTitle'), { type: 'warning', confirmButtonText: t('graph.clear'), cancelButtonText: t('common.cancel') })
   } catch {
     return
   }
   try {
     const r = await clearGraph(kbId.value)
-    ElMessage.success(`已清空：文本块 ${r.documents ?? 0}，实体 ${r.entities ?? 0}`)
+    ElMessage.success(t('toast.graphCleared', { documents: r.documents ?? 0, entities: r.entities ?? 0 }))
     graph.nodes = []
     graph.edges = []
     selected.value = null
     loadStatus()
   } catch (e) {
-    ElMessage.error('清空失败：' + e.message)
+    ElMessage.error(t('toast.graphClearFailed', { msg: e.message }))
   }
 }
 
@@ -335,28 +364,29 @@ onBeforeUnmount(() => {
 <template>
   <el-container class="page" :class="{ compact }">
     <el-header v-if="!compact" class="header">
-      <h1 class="title">知识图谱</h1>
+      <h1 class="title">{{ t('nav.graphTitle') }}</h1>
       <div class="header-right">
-        <el-select v-model="kbId" class="kb-select" placeholder="全部知识库" title="限定图谱检索的知识库范围">
-          <el-option label="全部知识库" :value="null" />
+        <el-select v-model="kbId" class="kb-select" :placeholder="t('common.allKbs')" :title="t('graph.kbSelectHint')">
+          <el-option :label="t('common.allKbs')" :value="null" />
           <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
         </el-select>
         <el-input
           v-model="keyword"
           class="kw-input"
-          placeholder="实体名称或关键词，回车查询"
+          :placeholder="t('graph.keywordPlaceholder')"
           clearable
           @keyup.enter="doSearch"
         />
-        <el-button type="primary" :loading="loading" @click="doSearch">查询</el-button>
-        <el-button :loading="statusLoading" @click="loadStatus">刷新状态</el-button>
+        <el-button type="primary" :loading="loading" @click="doSearch">{{ t('common.search') }}</el-button>
+        <el-button :loading="statusLoading" @click="loadStatus">{{ t('graph.refreshStatus') }}</el-button>
         <el-button v-if="isLoggedIn()" type="warning" plain :loading="rebuilding" @click="doRebuild">
-          重建图谱
+          {{ t('graph.rebuild') }}
         </el-button>
         <el-button v-if="isLoggedIn()" type="danger" plain :disabled="kbId == null" @click="doClear">
-          清空图谱
+          {{ t('graph.clear') }}
         </el-button>
-        <el-button :icon="Back" @click="emit('back')">返回问答</el-button>
+        <el-button :icon="Back" @click="emit('back')">{{ t('header.backToQa') }}</el-button>
+        <LangSwitch />
       </div>
     </el-header>
 
@@ -365,11 +395,11 @@ onBeforeUnmount(() => {
       <el-input
         v-model="keyword"
         size="small"
-        placeholder="实体名称或关键词，回车查询"
+        :placeholder="t('graph.keywordPlaceholder')"
         clearable
         @keyup.enter="doSearch"
       />
-      <el-button type="primary" size="small" :loading="loading" @click="doSearch">查询</el-button>
+      <el-button type="primary" size="small" :loading="loading" @click="doSearch">{{ t('common.search') }}</el-button>
     </el-header>
 
     <el-main class="main">
@@ -380,12 +410,12 @@ onBeforeUnmount(() => {
           type="info"
           show-icon
           :closable="false"
-          title="知识图谱未启用"
-          description="后端配置 rag.neo4j.enabled=false。部署 Neo4j 5.x 并填好 rag.neo4j 连接信息后重启，再执行「重建图谱」即可补建存量数据。"
+          :title="t('graph.disabledTitle')"
+          :description="t('graph.disabledDesc')"
         />
         <div v-else class="stats">
-          实体 <b>{{ status.entities }}</b> · 关系 <b>{{ status.relations }}</b> ·
-          文本块 <b>{{ status.documents }}</b>
+          {{ t('graph.entities') }} <b>{{ status.entities }}</b> · {{ t('graph.relations') }} <b>{{ status.relations }}</b> ·
+          {{ t('graph.chunks') }} <b>{{ status.documents }}</b>
           <span v-if="status.error" class="err">（{{ status.error }}）</span>
         </div>
       </template>
@@ -448,31 +478,31 @@ onBeforeUnmount(() => {
               >{{ labelText(n.name) }}</text>
             </g>
           </svg>
-          <el-empty v-else description="输入实体或关键词开始查询" />
+          <el-empty v-else :description="t('graph.empty')" />
         </div>
 
         <aside v-if="selected" class="detail">
           <!-- 抽屉内嵌时属性面板做成可收起的矮卡片，收起后画布恢复满高 -->
-          <button v-if="compact" class="detail-close" title="收起详情" @click="selected = null">×</button>
+          <button v-if="compact" class="detail-close" :title="t('graph.collapseDetail')" @click="selected = null">×</button>
           <h3>{{ selected.name }}</h3>
           <div class="tag-row">
-            <el-tag size="small" :color="color(selected.type)" effect="dark">{{ selected.type }}</el-tag>
-            <span v-if="selected.kbId && selected.kbId !== '0'" class="kb-tag">知识库 {{ selected.kbId }}</span>
+            <el-tag size="small" :color="color(selected.type)" effect="dark">{{ typeLabel(selected.type) }}</el-tag>
+            <span v-if="selected.kbId && selected.kbId !== '0'" class="kb-tag">{{ t('graph.kbTag', { id: selected.kbId }) }}</span>
           </div>
           <div class="node-meta">
-            关联 <b>{{ selected.linkCount || 0 }}</b> · 被 <b>{{ selected.mentions || 0 }}</b> 个文本块引用
+            {{ t('graph.nodeMeta', { links: selected.linkCount || 0, mentions: selected.mentions || 0 }) }}
           </div>
-          <p class="desc">{{ selected.description || '（无描述）' }}</p>
+          <p class="desc">{{ selected.description || t('graph.noDescription') }}</p>
           <el-divider />
-          <div class="rel-title">关联关系（{{ selectedEdges.length }}）</div>
+          <div class="rel-title">{{ t('graph.relationsTitle', { count: selectedEdges.length }) }}</div>
           <div v-for="(e, i) in selectedEdges" :key="'rel-' + i" class="rel-item">
             <div class="rel-head">
               {{ e.source }} <span class="rel-type">{{ e.type }}</span> {{ e.target }}
-              <span class="rel-weight">强度 {{ (e.weight || 1).toFixed(1) }}</span>
+              <span class="rel-weight">{{ t('graph.strength', { weight: (e.weight || 1).toFixed(1) }) }}</span>
             </div>
             <div v-if="e.description" class="rel-desc">{{ e.description }}</div>
           </div>
-          <div class="detail-hint" v-if="!compact">单击查看详情，双击节点可重新以该实体为中心查询</div>
+          <div class="detail-hint" v-if="!compact">{{ t('graph.detailHint') }}</div>
         </aside>
       </div>
     </el-main>

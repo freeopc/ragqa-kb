@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.RagStorageProperties;
 import io.minio.BucketExistsArgs;
 import io.minio.MakeBucketArgs;
@@ -35,6 +36,8 @@ import java.util.UUID;
 public class FileStorageService {
 
     private final RagStorageProperties props;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 保存文件，返回可用 {@link #resolve} 取回的存储键。 */
     public String store(String originalFilename, byte[] bytes) {
@@ -88,7 +91,7 @@ public class FileStorageService {
             Files.write(dir.resolve(key), bytes);
             return key;
         } catch (Exception e) {
-            throw new IllegalStateException("本地保存文件失败: " + e.getMessage(), e);
+            throw new IllegalStateException(messages.get("storage.save.local-failed", e.getMessage()), e);
         }
     }
 
@@ -148,7 +151,7 @@ public class FileStorageService {
                     .build());
             return key;
         } catch (Exception e) {
-            throw new IllegalStateException("MinIO 保存文件失败: " + e.getMessage(), e);
+            throw new IllegalStateException(messages.get("storage.save.minio-failed", e.getMessage()), e);
         }
     }
 
@@ -164,7 +167,7 @@ public class FileStorageService {
                 }
             };
         } catch (Exception e) {
-            throw new IllegalStateException("MinIO 读取文件失败: " + e.getMessage(), e);
+            throw new IllegalStateException(messages.get("storage.read.minio-failed", e.getMessage()), e);
         }
     }
 

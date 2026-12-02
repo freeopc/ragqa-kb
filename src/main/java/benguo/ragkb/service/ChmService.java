@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.tika.parser.microsoft.chm.ChmExtractor;
@@ -37,6 +38,8 @@ import java.util.stream.Stream;
 public class ChmService {
 
     private final FileStorageService fileStorage;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 解包缓存根目录（临时目录，随系统清理） */
     private static final Path CACHE_ROOT = Paths.get(System.getProperty("java.io.tmpdir"), "ragqa-chm");
@@ -139,7 +142,7 @@ public class ChmService {
         String rel = relativePath == null ? "" : relativePath.replace('\\', '/');
         Path target = base.resolve(rel).normalize();
         if (!target.startsWith(base) || !Files.isRegularFile(target)) {
-            throw new IllegalArgumentException("页面不存在: " + relativePath);
+            throw new IllegalArgumentException(messages.get("chm.page-not-found", relativePath));
         }
         return target.toFile();
     }

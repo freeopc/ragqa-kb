@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.UnauthorizedException;
 import benguo.ragkb.entity.AdminUser;
 import benguo.ragkb.repository.AdminUserRepository;
@@ -43,6 +44,7 @@ public class AdminAuthService {
     private static final long DEFAULT_TOKEN_TTL_MS = 8L * 60 * 60 * 1000;
 
     private final AdminUserRepository userRepository;
+    private final Messages messages;
 
     /** 默认管理员登录名（rag.admin.username，缺省 admin） */
     @Value("${rag.admin.username:admin}")
@@ -115,18 +117,18 @@ public class AdminAuthService {
      */
     public void changePassword(String username, String oldPassword, String newPassword) {
         if (username == null || username.isBlank()) {
-            throw new UnauthorizedException("未登录，无法修改密码");
+            throw new UnauthorizedException(messages.get("auth.password.login-required"));
         }
         AdminUser user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new IllegalArgumentException("账号不存在"));
+                .orElseThrow(() -> new IllegalArgumentException(messages.get("auth.password.old-wrong")));
         if (oldPassword == null || !verify(oldPassword, user.getPasswordHash())) {
-            throw new IllegalArgumentException("原密码错误");
+            throw new IllegalArgumentException(messages.get("auth.password.old-wrong"));
         }
         if (newPassword == null || newPassword.length() < 6) {
-            throw new IllegalArgumentException("新密码长度不能少于 6 位");
+            throw new IllegalArgumentException(messages.get("auth.password.too-short"));
         }
         if (newPassword.equals(oldPassword)) {
-            throw new IllegalArgumentException("新密码不能与原密码相同");
+            throw new IllegalArgumentException(messages.get("auth.password.same-as-old"));
         }
         user.setPasswordHash(hash(newPassword, randomSalt()));
         userRepository.save(user);

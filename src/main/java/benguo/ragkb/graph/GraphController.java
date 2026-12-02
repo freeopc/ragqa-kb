@@ -1,5 +1,6 @@
 package benguo.ragkb.graph;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.RequireAdmin;
 import benguo.ragkb.entity.KnowledgeBase;
 import benguo.ragkb.service.KnowledgeBaseService;
@@ -28,6 +29,8 @@ public class GraphController {
     private final GraphStore graphStore;
     private final GraphIndexService graphIndexService;
     private final KnowledgeBaseService knowledgeBaseService;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 图谱状态：是否启用、连接地址、实体/关系/文本块规模。 */
     @GetMapping("/status")
@@ -94,7 +97,7 @@ public class GraphController {
     public Map<String, Object> clear(@RequestParam(required = false) Long kbId) {
         // 全局异常处理把缺参归为 500，这里显式校验以便返回 400 与明确提示
         if (kbId == null) {
-            throw new IllegalArgumentException("必须指定 kbId，避免误清全部图谱");
+            throw new IllegalArgumentException(messages.get("graph.kb.required"));
         }
         return graphStore.clear(kbId);
     }

@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Edit } from '@element-plus/icons-vue'
 import ManagePage from './Manage.vue'
@@ -8,7 +9,9 @@ import LoginDialog from './LoginDialog.vue'
 import PasswordDialog from './PasswordDialog.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import ImageGallery from './ImageGallery.vue'
+import LangSwitch from './components/LangSwitch.vue'
 import { renderMarkdown } from './markdown.js'
+import { elementLocale } from './i18n'
 import { auth, ui, isLoggedIn, clearSession } from './auth'
 import {
   askQuestionStream,
@@ -31,6 +34,8 @@ import {
 // 'qa' 知识问答（默认） | 'manage' 管理 | 'graph' 知识图谱
 const currentPage = ref('qa')
 
+const { t } = useI18n()
+
 // 知识库选择：null 表示「全部知识库」（跨库检索），否则只在该库内检索
 const kbs = ref([])
 const selectedKbId = ref(null)
@@ -43,7 +48,7 @@ async function loadKbs() {
       selectedKbId.value = kbs.value[0].id
     }
   } catch (e) {
-    ElMessage.error('加载知识库失败：' + e.message)
+    ElMessage.error(t('toast.loadKbFailed', { msg: e.message }))
   }
 }
 
@@ -55,15 +60,11 @@ const chatList = ref(null)
 // 左侧最近对话列表
 const conversations = ref([])
 
-// 会话按最后活动时间分组（对齐 WeKnora 侧边栏的日期分桶）
-const CONV_BUCKETS = [
-    { key: 'today', label: '今天' },
-    { key: 'yesterday', label: '昨天' },
-    { key: 'last7Days', label: '最近 7 天' },
-    { key: 'last30Days', label: '最近 30 天' },
-    { key: 'lastYear', label: '最近一年' },
-    { key: 'earlier', label: '更早' },
-]
+// 会话按最后活动时间分组（对齐 WeKnora 侧边栏的日期分桶）；分组名随语言实时变化
+const CONV_BUCKETS = ['today', 'yesterday', 'last7Days', 'last30Days', 'lastYear', 'earlier']
+const convBuckets = computed(
+  () => CONV_BUCKETS.map((key) => ({ key, label: t(`conv.bucket.${key}`) })),
+)
 
 /** 按自然日差值分桶；时间缺失或无法解析时归入「更早」 */
 function convBucket(time) {
@@ -84,11 +85,11 @@ function convBucket(time) {
 
 // 列表接口已按 updatedAt 倒序，这里只做分桶，保持组内原顺序
 const conversationGroups = computed(() => {
-    const buckets = new Map(CONV_BUCKETS.map((b) => [b.key, []]))
+    const buckets = new Map(convBuckets.value.map((b) => [b.key, []]))
     for (const conv of visibleConversations.value) {
         buckets.get(convBucket(conv.updatedAt || conv.createdAt))?.push(conv)
     }
-    return CONV_BUCKETS.filter((b) => buckets.get(b.key).length > 0)
+    return convBuckets.value.filter((b) => buckets.get(b.key).length > 0)
         .map((b) => ({ ...b, items: buckets.get(b.key) }))
 })
 
@@ -127,8 +128,8 @@ const graphSeq = ref(0)
 
 function openSource(src, msgIndex) {
   if (!src) return
-  // 知识图谱来源没有原文件，抽屉里改为展示与之相关的子图
-  if (src.graph || src.fileName === '知识图谱') {
+  // 知识图谱来源没有原文件，抽屉里改为展示与之相关的子图（graph 标志由后端下发，与语言无关）
+  if (src.graph) {
     activeSource.value = {
       ...src,
       graph: true,
@@ -140,7 +141,7 @@ function openSource(src, msgIndex) {
     return
   }
   if (!src.storageRef) {
-    ElMessage.warning('该来源没有可预览的原文件')
+    ElMessage.warning(t('toast.sourceNoFile'))
     return
   }
   // locate 让预览滚动到命中的片段位置并高亮（图片本身无法定位，直接展示大图）
@@ -184,8 +185,9 @@ function mdWithSources(m, i) {
   let html = renderMarkdown(m.content)
   if (m.sources && m.sources.length) {
     html = linkifyCitations(html, i)
-    const link = `<span class="sources-head" data-msg="${i}">参考来源 (${m.sources.length}) · `
-      + `${m.sourcesOpen ? '收起' : '展开'}</span>`
+    const head = t('source.head', { count: m.sources.length })
+    const action = m.sourcesOpen ? t('source.collapse') : t('source.expand')
+    const link = `<span class="sources-head" data-msg="${i}">${head} · ${action}</span>`
     const idx = html.lastIndexOf('</p>')
     html = idx < 0 ? html + link : html.slice(0, idx) + link + html.slice(idx)
   }
@@ -201,13 +203,13 @@ function mdWithSources(m, i) {
 function linkifyCitations(html, msgIndex) {
   const sources = (messages.value[msgIndex] && messages.value[msgIndex].sources) || []
   const graphIds = new Set(sources
-    .filter((s) => s.graph || s.fileName === '知识图谱')
+    .filter((s) => s.graph)
     .map((s) => Number(s.id)))
   return html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/i)
     .map((part, k) => (k % 2 ? part : part.replace(/(\s*)\[(\d+)\]/g, (all, space, id) => {
       if (graphIds.has(Number(id))) return ''
       const src = sources.find((s) => Number(s.id) === Number(id))
-      const tip = src ? `查看来源 ${id}：${src.fileName}` : `查看来源 ${id}`
+      const tip = src ? t('source.citeTip', { id, name: src.fileName }) : t('source.citeTipNoName', { id })
       return `${space}<span class="cite-ref" data-msg="${msgIndex}" data-id="${id}" title="${tip}">${id}</span>`
     })))
     .join('')
@@ -224,7 +226,7 @@ function onChatClick(e) {
       ? (msg.sources.find((s) => Number(s.id) === id) || msg.sources[id - 1])
       : null
     if (src) openSource(src, msgIndex)
-    else ElMessage.info('该引用片段不在本次回答的来源中')
+    else ElMessage.info(t('toast.citeMissing'))
     return
   }
   const head = e.target.closest('.sources-head')
@@ -257,7 +259,7 @@ async function loadConversations() {
   try {
     conversations.value = await fetchConversations()
   } catch (e) {
-    ElMessage.error('加载会话失败：' + e.message)
+    ElMessage.error(t('toast.loadConvsFailed', { msg: e.message }))
   }
 }
 
@@ -309,7 +311,7 @@ async function selectConversation(conv) {
     }))
     scrollToBottom()
   } catch (e) {
-    ElMessage.error('加载消息失败：' + e.message)
+    ElMessage.error(t('toast.loadMessagesFailed', { msg: e.message }))
   }
 }
 
@@ -325,7 +327,7 @@ async function confirmRename(conv) {
       await renameConversation(conv.conversationId, title)
       conv.title = title
     } catch (e) {
-      ElMessage.error('重命名失败：' + e.message)
+      ElMessage.error(t('toast.renameConvFailed', { msg: e.message }))
     }
   }
   editingConvId.value = null
@@ -335,9 +337,9 @@ async function confirmRename(conv) {
 async function removeConversation(conv) {
   try {
     await ElMessageBox.confirm(
-      `确定删除对话「${conv.title || '未命名'}」吗？该对话及其所有消息将被删除。`,
-      '删除确认',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' }
+      t('conv.deleteConfirm', { title: conv.title || t('conv.untitled') }),
+      t('common.deleteConfirmTitle'),
+      { type: 'warning', confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), confirmButtonClass: 'el-button--danger' }
     )
   } catch {
     return // 用户取消
@@ -351,7 +353,7 @@ async function removeConversation(conv) {
     }
     loadConversations()
   } catch (e) {
-    ElMessage.error('删除失败：' + e.message)
+    ElMessage.error(t('toast.deleteConvFailed', { msg: e.message }))
   }
 }
 
@@ -382,7 +384,7 @@ async function doLogout() {
     /* 令牌已失效，本地清理即可 */
   }
   clearSession()
-  ElMessage.success('已退出管理登录')
+  ElMessage.success(t('toast.loggedOut'))
 }
 
 // 流式输出 / 新消息时，滚动到消息区底部，保证能看到最新内容。
@@ -422,7 +424,7 @@ async function send() {
       if (messages.value[messages.value.length - 1]?.role === 'user') messages.value.pop()
       const last = messages.value[messages.value.length - 1]
       input.value = (last && last.content) ? `${last.content}\n${question}` : question
-      ElMessage.error('创建会话失败：' + e.message)
+      ElMessage.error(t('toast.createConvFailed', { msg: e.message }))
       return
     }
   }
@@ -454,6 +456,8 @@ async function send() {
 </script>
 
 <template>
+  <!-- Element Plus 的语言包由这里下发：切换语言时组件库文案（分页、空状态等）随之实时变化 -->
+  <el-config-provider :locale="elementLocale">
   <!-- 管理页：返回知识问答 -->
   <ManagePage v-if="currentPage === 'manage'" @back="currentPage = 'qa'" />
   <!-- 知识图谱页（Neo4j 子图可视化）：返回知识问答 -->
@@ -462,25 +466,26 @@ async function send() {
   <!-- 知识问答 -->
   <el-container v-else class="page">
     <el-header class="header">
-      <h1 class="title">知识库问答</h1>
+      <h1 class="title">{{ t('app.title') }}</h1>
       <div class="header-right">
         <el-select
           v-model="selectedKbId"
           class="kb-select"
-          placeholder="全部知识库"
-          title="选择要在哪个知识库中检索"
+          :placeholder="t('common.allKbs')"
+          :title="t('header.kbSelectHint')"
         >
-          <el-option label="全部知识库" :value="null" />
+          <el-option :label="t('common.allKbs')" :value="null" />
           <el-option v-for="k in kbs" :key="k.id" :label="k.name" :value="k.id" />
         </el-select>
+        <LangSwitch />
         <template v-if="isLoggedIn()">
-          <span class="admin-chip" :title="'管理员：' + auth.username">{{ auth.username }}</span>
-          <el-button text @click="ui.pwdVisible = true">修改密码</el-button>
-          <el-button text @click="doLogout">退出</el-button>
+          <span class="admin-chip" :title="t('header.adminChip', { name: auth.username })">{{ auth.username }}</span>
+          <el-button text @click="ui.pwdVisible = true">{{ t('header.changePassword') }}</el-button>
+          <el-button text @click="doLogout">{{ t('header.logout') }}</el-button>
         </template>
-        <el-button @click="galleryOpen = true">图片长廊</el-button>
-        <el-button @click="currentPage = 'graph'">知识图谱</el-button>
-        <el-button type="primary" @click="enterManage">管理</el-button>
+        <el-button @click="galleryOpen = true">{{ t('header.gallery') }}</el-button>
+        <el-button @click="currentPage = 'graph'">{{ t('header.graph') }}</el-button>
+        <el-button type="primary" @click="enterManage">{{ t('header.manage') }}</el-button>
       </div>
     </el-header>
 
@@ -488,7 +493,7 @@ async function send() {
       <!-- 左侧：最近对话列表（类 chat.deepseek.com） -->
       <aside class="sidebar">
         <div class="sidebar-header">
-          <el-button type="primary" class="new-chat-btn" @click="newConversation">新建对话</el-button>
+          <el-button type="primary" class="new-chat-btn" @click="newConversation">{{ t('sidebar.newChat') }}</el-button>
         </div>
         <div class="conv-list" @scroll.passive="onConvScroll">
           <template v-for="group in conversationGroups" :key="group.key">
@@ -510,14 +515,14 @@ async function send() {
               />
               <template v-else>
                 <span class="conv-title" :title="conv.title">{{ conv.title }}</span>
-                <span v-if="conv.titlePending" class="conv-title-pending">生成中…</span>
+                <span v-if="conv.titlePending" class="conv-title-pending">{{ t('sidebar.titlePending') }}</span>
                 <span class="conv-actions">
                   <el-button
                     text
                     circle
                     size="small"
                     :icon="Edit"
-                    title="改名"
+                    :title="t('common.rename')"
                     @click.stop="startRename(conv)"
                   />
                   <el-button
@@ -526,20 +531,20 @@ async function send() {
                     size="small"
                     type="danger"
                     :icon="Delete"
-                    title="删除"
+                    :title="t('common.delete')"
                     @click.stop="removeConversation(conv)"
                   />
                 </span>
               </template>
             </div>
           </template>
-          <el-empty v-if="conversations.length === 0" description="暂无会话" :image-size="60" />
+          <el-empty v-if="conversations.length === 0" :description="t('sidebar.empty')" :image-size="60" />
           <!-- 分批加载：滚到底部自动追加，也可点击手动加载 -->
           <div v-if="hasMoreConversations" class="conv-load-more" @click="loadMoreConversations">
-            加载更多…
+            {{ t('sidebar.loadMore') }}
           </div>
           <div v-else-if="conversations.length > CONV_PAGE_SIZE" class="conv-list-end">
-            已加载全部
+            {{ t('sidebar.allLoaded') }}
           </div>
         </div>
       </aside>
@@ -552,7 +557,7 @@ async function send() {
         <el-col :span="24" class="chat-col">
           <el-card shadow="never" class="panel chat-panel" body-class="chat-body">
             <div class="chat-list" ref="chatList" @click="onChatClick">
-              <el-empty v-if="messages.length === 0" description="开始你的提问吧" />
+              <el-empty v-if="messages.length === 0" :description="t('chat.empty')" />
               <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
                 <span class="bubble">
                   <template v-if="m.role === 'assistant' && !m.content">
@@ -578,14 +583,14 @@ async function send() {
                     />
                     <div class="source-main">
                       <el-button link type="primary" class="source-link" @click="openSource(s, i)">
-                        [{{ s.id || (si + 1) }}] {{ cleanSourceName(s) }}<span v-if="s.page > 0" class="source-page">第 {{ s.page }} 页</span><span v-if="s.image" class="source-tag">图片</span>
+                        [{{ s.id || (si + 1) }}] {{ cleanSourceName(s) }}<span v-if="s.page > 0" class="source-page">{{ t('source.page', { page: s.page }) }}</span><span v-if="s.image" class="source-tag">{{ t('source.imageTag') }}</span>
                       </el-button>
                       <el-button
                         v-if="s.image && s.imageSourceRef"
                         link
                         class="source-origin"
                         @click="openImageOrigin(s)"
-                      >查看原文</el-button>
+                      >{{ t('source.viewOrigin') }}</el-button>
                       <span class="source-snippet">{{ s.snippet }}</span>
                     </div>
                   </div>
@@ -600,12 +605,12 @@ async function send() {
                 v-model="input"
                 type="textarea"
                 :rows="2"
-                placeholder="请输入你的问题，回车发送（Enter 发送，Shift+Enter 换行）"
+                :placeholder="t('chat.placeholder')"
                 resize="none"
                 @keydown.enter.exact.prevent="send"
               />
               <el-button type="primary" :loading="loading" :disabled="!canSend" @click="send">
-                发送
+                {{ t('chat.send') }}
               </el-button>
             </div>
           </el-card>
@@ -632,7 +637,7 @@ async function send() {
   <!-- 引用文章预览：点击回答下方的来源链接，在右侧展示原文；知识图谱来源展示对应子图 -->
   <el-drawer
     v-model="sourceDrawer"
-    :title="activeSource ? (activeSource.graph ? '知识图谱' : activeSource.fileName) : '文章预览'"
+    :title="activeSource ? (activeSource.graph ? t('source.graphTitle') : activeSource.fileName) : t('source.previewTitle')"
     direction="rtl"
     size="60%"
     :class="['source-drawer', { 'graph-drawer': activeSource && activeSource.graph }]"
@@ -651,6 +656,7 @@ async function send() {
       :locate="activeSource.locate || ''"
     />
   </el-drawer>
+  </el-config-provider>
 </template>
 
 <style scoped>

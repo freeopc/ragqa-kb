@@ -1,5 +1,6 @@
 package benguo.ragkb.service;
 
+import benguo.ragkb.config.Messages;
 import benguo.ragkb.config.SqliteVecProperties;
 import benguo.ragkb.entity.ChatMessage;
 import benguo.ragkb.entity.Conversation;
@@ -28,6 +29,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.util.StringUtils;
 
 import javax.sql.DataSource;
@@ -73,6 +75,8 @@ public class RagService {
     private final SqliteVecProperties sqliteVecProperties;
     private final GraphIndexService graphIndexService;
     private final ImageExtractService imageExtractService;
+    /** 面向用户的提示文案（按请求语言本地化） */
+    private final Messages messages;
 
     /** 向量库后端类型：sqlitevec | pgvector。决定 stats() 走哪套查询（两者表名/语法不同） */
     @Value("${rag.vectorstore.type:pgvector}")
@@ -196,16 +200,17 @@ public class RagService {
      */
     public String ask(String question, String conversationId, String ip, String username, Long kbId) {
         long t0 = System.nanoTime();
+        Locale locale = LocaleContextHolder.getLocale();
         QueryUnderstandingService.Plan plan = understand(question, conversationId);
         String answer = plan.needsRetrieval()
                 ? chatClient.prompt()
-                        .system(SYSTEM_PROMPT)
+                        .system(systemPrompt(locale))
                         .advisors(a -> applyAdvisorParams(a, conversationId, kbId, null, plan))
                         .user(question)
                         .call()
                         .content()
                 : chatOnlyChatClient.prompt()
-                        .system(PURE_CHAT_PROMPT)
+                        .system(pureChatPrompt(locale))
                         .advisors(a -> a.param(MEMORY_CONVERSATION_ID_KEY, conversationId))
                         .user(question)
                         .call()
@@ -229,17 +234,19 @@ public class RagService {
     public Flux<StreamEvent> stream(String question, String conversationId, String ip, String username, Long kbId) {
         StringBuilder answer = new StringBuilder(1024);
         RetrievalCapture capture = new RetrievalCapture();
+        // 响应式流在模型回调线程上完成，那里拿不到请求线程的 LocaleContextHolder，先捕获下来
+        Locale locale = LocaleContextHolder.getLocale();
         QueryUnderstandingService.Plan plan = understand(question, conversationId);
         long t0 = System.nanoTime();
         Flux<String> tokens = plan.needsRetrieval()
                 ? chatClient.prompt()
-                        .system(SYSTEM_PROMPT)
+                        .system(systemPrompt(locale))
                         .advisors(a -> applyAdvisorParams(a, conversationId, kbId, capture, plan))
                         .user(question)
                         .stream()
                         .content()
                 : chatOnlyChatClient.prompt()
-                        .system(PURE_CHAT_PROMPT)
+                        .system(pureChatPrompt(locale))
                         .advisors(a -> a.param(MEMORY_CONVERSATION_ID_KEY, conversationId))
                         .user(question)
                         .stream()
@@ -257,7 +264,7 @@ public class RagService {
         // 回答结束后再下发引用来源：此时检索管线的后处理器已把文档写入捕获器。
         // 纯对话链路没有检索结果，下发空来源让前端统一收尾。
         return tokenEvents.concatWith(Flux.defer(() -> {
-            List<Source> sources = plan.needsRetrieval() ? sourcesOf(capture) : List.of();
+            List<Source> sources = plan.needsRetrieval() ? sourcesOf(capture, locale) : List.of();
             // 落盘到回答消息上，切回历史会话时仍能显示「参考来源」
             persistSources(conversationId, answer.toString(), sources);
             return Flux.just(StreamEvent.ofSources(sources));
@@ -352,7 +359,7 @@ public class RagService {
      * 该增强器按文档顺序编号、跳过空正文；这里用同样的规则累加，回答里的 [n] 才能指到正确的片段。
      * 因此这里不能截断条目数——否则模型引用到后面的片段时，前端点 [9] 会找不到对应来源。</p>
      */
-    private List<Source> sourcesOf(RetrievalCapture capture) {
+    private List<Source> sourcesOf(RetrievalCapture capture, Locale locale) {
         List<Source> sources = new ArrayList<>();
         int contextId = 0;
         for (Document d : capture.get()) {
@@ -365,8 +372,14 @@ public class RagService {
             boolean isGraph = "true".equalsIgnoreCase(metadataValue(d, "graph")) || "知识图谱".equals(fileName);
             boolean isImage = ImageIndexService.DOC_TYPE_IMAGE.equalsIgnoreCase(metadataValue(d, "docType"));
             String imageSourceRef = metadataValue(d, ImageIndexService.SOURCE_REF_KEY);
+            // 图谱来源与无名片段按当前语言取名，其余沿用上传时的原始文件名
+            if (isGraph) {
+                fileName = messages.get(locale, "source.graph");
+            } else if (fileName == null) {
+                fileName = messages.get(locale, "source.unknown");
+            }
             // 没有来源名的片段也要占一条，保证编号与上下文一致（点开时提示无原文件）
-            sources.add(new Source(contextId, fileName == null ? "未知来源" : fileName,
+            sources.add(new Source(contextId, fileName,
                     storageRef == null ? "" : storageRef,
                     isImage ? imageSnippet(d.getText()) : snippet(d.getText()), pageNumber(d), isGraph,
                     isGraph ? graphEntities(d.getText()) : List.of(),
@@ -471,7 +484,7 @@ public class RagService {
      * 导致的答非所问：①区分资料事实与自身推断；②资料冲突时比较来源而不是随意二选一；
      * ③资料不足时说明缺什么，而非编造；④检索不到不等于知识库没有，避免误判「不存在」。</p>
      */
-    private static final String SYSTEM_PROMPT = """
+    private static final String SYSTEM_PROMPT_ZH = """
             你是企业知识库问答助手。用户的问题会附带一组从知识库检索到的参考资料（<context> 片段），\
             请优先且主要依据这些资料作答。
 
@@ -496,11 +509,46 @@ public class RagService {
             - 纯推测、通用知识补充的内容不要标注编号。
             """;
 
+    /** 知识库问答系统提示词（英文版）：与中文版语义一致，让英文界面下的回答也是英文 */
+    private static final String SYSTEM_PROMPT_EN = """
+            You are an enterprise knowledge base Q&A assistant. Each question comes with a set of reference \
+            passages retrieved from the knowledge base (<context> fragments). Answer primarily and mainly from them.
+
+            ## Answering principles
+            1. First decide whether the passages are sufficient. If they are, state the conclusion directly and
+               do not repeat irrelevant fragments.
+            2. Strictly separate facts from the passages and your own inference: facts may be stated plainly;
+               inference must be marked with wording such as "the passages suggest".
+            3. When passages contradict each other, do not pick one arbitrarily: list each claim with its origin
+               (document title / fragment number), then explain the basis of your judgement.
+            4. When the passages answer only part of the question, answer that part first, then state clearly
+               which information is missing and what would be needed.
+            5. When the passages contain nothing relevant, say "no relevant content was retrieved from the knowledge
+               base". Do not conclude that the subject does not exist; you may offer general advice but must label it
+               as "the following does not come from the knowledge base".
+            6. For numbers, dates, model numbers and identifiers, copy the passages verbatim; do not round, rewrite
+               or convert unless the user asks.
+            7. Be concise and direct: conclusion first, then the basis. Do not expose your reasoning process and do
+               not invent sources that are absent from the passages.
+
+            ## Format and language
+            - Answer in English by default; if the user writes in another language, answer in that language.
+            - Use short lists for steps or key points; answer simple facts in a single sentence without preamble.
+            - When citing the passages, put the fragment number at the end of the sentence, e.g. [2] or [2][5].
+              Numbers must come from the <context id> of the passages; never cite numbers that do not exist and never
+              invent file names. In a list, mark the source of every bullet separately.
+
+            ## Citations
+            - Every factual conclusion taken from the passages must end with [n] (n being the <context id>) so the
+              reader can open the original text and verify it.
+            - Do not number pure inference or general knowledge additions.
+            """;
+
     /**
      * 纯对话系统提示词：查询理解判定为寒暄、闲聊或仅凭历史可答的追问时使用。
      * 这条链路不检索知识库，因此要显式说明「没有参考资料」，避免模型编造引用来源。
      */
-    private static final String PURE_CHAT_PROMPT = """
+    private static final String PURE_CHAT_PROMPT_ZH = """
             你是企业知识库问答助手，当前处于普通对话模式。
 
             ## 回答原则
@@ -511,6 +559,35 @@ public class RagService {
                先说明本轮未检索知识库，再请用户把问题具体化，或明确表示可以为其检索。
             5. 回复语言与用户提问语言一致，默认中文；不要输出思考过程。
             """;
+
+    /** 纯对话系统提示词（英文版） */
+    private static final String PURE_CHAT_PROMPT_EN = """
+            You are an enterprise knowledge base Q&A assistant, currently in plain conversation mode.
+
+            ## Answering principles
+            1. The knowledge base was not searched in this turn, so there are no reference passages. Never claim to
+               answer "according to the knowledge base" or "according to the passages", and never invent file names
+               or fragment numbers.
+            2. For greetings, thanks, farewells, small talk or questions about your own capabilities, reply naturally
+               and briefly.
+            3. For follow-ups on a previous answer you may elaborate based on the conversation history; if the history
+               does not contain the information, say so honestly.
+            4. If the user actually needs a knowledge base lookup (asking about concrete business, documents, data,
+               policies, and so on), first say that the knowledge base was not searched in this turn, then ask the user
+               to be more specific, or offer to search it for them.
+            5. Reply in English by default, following the language the user writes in; do not expose your reasoning
+               process.
+            """;
+
+    /** 按界面语言选择知识库问答提示词 */
+    private static String systemPrompt(Locale locale) {
+        return Messages.isEnglish(locale) ? SYSTEM_PROMPT_EN : SYSTEM_PROMPT_ZH;
+    }
+
+    /** 按界面语言选择纯对话提示词 */
+    private static String pureChatPrompt(Locale locale) {
+        return Messages.isEnglish(locale) ? PURE_CHAT_PROMPT_EN : PURE_CHAT_PROMPT_ZH;
+    }
 
     /** 对话记忆 advisor 从请求 context 读取会话 ID 的参数键（与 Spring AI MessageChatMemoryAdvisor 约定一致）。 */
     private static final String MEMORY_CONVERSATION_ID_KEY = "chat_memory_conversation_id";
