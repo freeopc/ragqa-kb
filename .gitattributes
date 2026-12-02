@@ -1,0 +1,29 @@
+# 统一换行符：仓库内一律 LF，Windows 批处理保留 CRLF
+* text=auto eol=lf
+
+*.java   text diff=java
+*.xml    text
+*.yml    text
+*.yaml   text
+*.md     text
+*.json   text
+*.js     text
+*.vue    text
+*.css    text
+*.html   text
+*.sql    text
+*.sh     text eol=lf
+*.bat    text eol=crlf
+*.cmd    text eol=crlf
+
+# 二进制文件不做换行与 diff 处理
+*.dll    binary
+*.so     binary
+*.dylib  binary
+*.jar    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.pdf    binary

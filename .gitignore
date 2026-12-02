@@ -1,24 +1,58 @@
-# Compiled class file
+# ---------- 构建产物 ----------
+target/
+build/
+out/
 *.class
 
-# Log file
+# ---------- 前端 ----------
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------- 运行时数据（向量库 / 元信息库 / 上传文件 / 缓存）----------
+data/
+uploads/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# ---------- 日志 ----------
+logs/
 *.log
 
-# BlueJ files
-*.ctxt
+# ---------- 本地配置与密钥 ----------
+# application.yml 已全部改为环境变量占位，本地真实连接信息请放这些文件，切勿提交
+application-local.yml
+application-local.yaml
+application-*.local.yml
+.env
+.env.local
+*.pem
+*.key
+*.p12
+*.jks
 
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
+# ---------- IDE / 编辑器 ----------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+!.vscode/extensions.json
+.classpath
+.project
+.settings/
+.factorypath
 
-# Package Files #
-*.jar
-*.war
-*.nar
-*.ear
-*.zip
-*.tar.gz
-*.rar
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
+# ---------- AI / 工作区工具 ----------
+.trae/

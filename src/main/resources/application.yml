@@ -1,0 +1,456 @@
+server:
+  port: 8081
+  servlet:
+    # 部署在反向代理 /kb/ 前缀下：所有 /api/* 端点前移为 /kb/api/*，
+    # 前端 BASE 与 vite 代理需同步改为 /kb。
+    context-path: /kb
+  tomcat:
+    # 放宽 keep-alive 空闲连接存活时间，降低开发代理（vite）复用连接时被关闭的概率
+    keep-alive-timeout: 3600s
+
+spring:
+  # 缺省激活的 profile：MariaDB 向量库 + MinIO 对象存储 + 阿里云百炼模型。
+  # local 放在最后：用于加载本地私有覆盖（工作目录下的 config/application-local.yml，
+  # 已被 .gitignore 忽略且不在 src 内、不会打进 jar；不存在时该 profile 不生效，不报错）。
+  # 仍可用 --spring.profiles.active=... 或 mvn -Dspring-boot.run.profiles=... 覆盖（命令行优先级更高）。
+  profiles:
+    active: mariadb,minio,dashscope,local
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 100MB
+  ai:
+    # Spring AI 1.0：显式指定各模型使用哪个供应商，避免多 starter 下的歧义。
+    # chat 默认本地 Ollama；deepseek profile 会覆盖为 openai。未用到的 OpenAI 模块设 none 关闭，
+    # 否则会因未配置 api-key 而启动失败。
+    model:
+      chat: ollama          # 生成：默认本地 Ollama
+      embedding: ollama     # 向量化：始终走本地 Ollama
+      image: none           # 未用到，关闭
+      audio.speech: none    # 未用到，关闭
+      audio.transcription: none # 未用到，关闭
+      moderation: none      # 未用到，关闭
+      rerank: none          # 未用到，关闭
+    ollama:
+      # 主机地址走环境变量，缺省本机
+      base-url: http://${OLLAMA_HOST:localhost}:11434
+      chat:
+        # model: modelscope.cn/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
+        model: modelscope.cn/amphora/qwen3-1.7b-instruct-gguf-demo
+        options:
+          temperature: 0.7
+          # 关闭 Qwen3 思考模式，避免输出冗长思维链拖慢生成
+          think: false
+      embedding:
+        model: modelscope.cn/Qwen/Qwen3-Embedding-4B-GGUF:Q6_K
+    vectorstore:
+      pgvector:
+        # Qwen3-Embedding-4B 原始 2560 维，但 pgvector 对 vector 类型建 HNSW/IVFFlat 索引
+        # 存在 2000 维上限，超出会报 "cannot have more than 2000 dimensions for hnsw index"。
+        # 故按 MRL 截断到 1024 维（见 rag.embedding.truncate-dims），此处维度必须与之保持一致。
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 1024
+        schema-name: public
+        initialize-schema: true
+        remove-existing-vector-store-table: false
+        batching-strategy: SIMPLE
+
+  # 默认后端：
+  #   - 向量库：PostgreSQL + pgvector（rag.vectorstore.type 不设置时由 spring-ai 自动配置提供）
+  #   - 上传元信息表：PostgreSQL（schema.sql 建表）
+  datasource:
+    # 主机地址与口令走环境变量（仅 pgvector 回退模式使用）
+    url: jdbc:postgresql://${PGHOST:localhost}:${PGPORT:15432}/ragqa
+    username: ${PGUSER:rag_user}
+    password: ${PGPASSWORD:}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: none
+
+  sql:
+    init:
+      mode: always
+      encoding: UTF-8
+
+rag:
+  # embedding 维度截断（MRL）：底层 Qwen3-Embedding-4B 输出 2560 维，为满足 pgvector
+  # 建索引的 2000 维上限而截断到 1024 维。该值必须与下面两处 dimensions 保持一致：
+  #   - spring.ai.vectorstore.pgvector.dimensions
+  #   - rag.vectorstore.sqlite-vec.dimensions
+  # 设为 0 表示不截断（此时 pgvector 只能把 index-type 设为 NONE）。
+  embedding:
+    truncate-dims: 1024
+    # 云端 embedding API（百炼等）有 TPM 限流：大批量向量化可能触发 429 insufficient_quota。
+    # 指数退避重试（2s 起、共 6 次），只对 429/5xx 重试，其余异常原样抛出。
+    retry:
+      max-attempts: 6
+      base-delay-ms: 2000
+    # 单次 embedding API 请求最多携带的文本条数：百炼 text-embedding-v3 上限为 10，
+    # 超过会返回 400 InvalidParameter(batch size is invalid)。此处强制分批，勿调大。
+    batch-size: 10
+
+  # 图片长廊 OCR：识别截图里的文字存入 rag_image_asset.ocr_text，长廊可据此搜索图片内容。
+  # 只在管理页手动触发（一次全量任务），不随上传自动跑，避免默默产生调用费用。
+  ocr:
+    enabled: true
+    base-url: https://dashscope.aliyuncs.com/compatible-mode
+    api-key: ${DASHSCOPE_API_KEY:}
+    model: qwen-vl-ocr
+    # 并发识别数：过高容易触发百炼限流，4 比较稳
+    concurrency: 4
+
+  reranker:
+    # 本地 llama-server 重排端点（llama-server 默认监听 8787）
+    base-url: http://${RERANKER_HOST:localhost}:${RERANKER_PORT:8787}
+    # llama-server 实际加载的模型 id，需与之完全一致
+    model: ${RERANKER_MODEL:./bge-reranker-v2-m3-Q4_K_M.gguf}
+    # 请求超时时间，重排通常很快，可以设短一些
+    timeout: 30s
+    # 粗排召回后送入重排的数量（llama-server 8787 批大小约 512 tokens，送太多会 500）
+    top-k: 15
+    # 重排后保留的文档数量
+    top-n: 5
+    # 相关性过滤：只保留重排得分与最高分之差不超过该值的文档，避免无关碎片污染上下文。
+    # bge-reranker 输出 logits（相关块实测约 -2.7，无关块约 -11），相对落差过滤即可。
+    # 设为 0 关闭过滤。
+    score-gap: 3.0
+    # 重排得分绝对值下限：低于该值的文档直接丢弃（0 关闭）。
+    # 相对落差过滤在「整批候选都不相关」时仍会保留 topN 条，需配合绝对值下限一起用。
+    min-score: 0
+
+  # 对话记忆窗口：只保留最近 N 条消息（约 N/2 轮问答）。
+  # 历史过长会稀释当前问题、增加无关干扰与 token 开销（WeKnora 默认仅保留 5 轮）。
+  chat:
+    max-history-messages: 20
+
+  # 混合检索：向量召回 + 关键词全文召回（MariaDB ngram 全文索引），RRF 融合后再重排。
+  # 纯向量对编号、型号、专有名词这类字面匹配不敏感，补一路关键词召回能明显提升命中率。
+  # 关键词召回依赖 rag.vectorstore.type=mariadb 且全文索引创建成功；其他模式自动退化为纯向量。
+  hybrid:
+    enabled: true
+    # 两路召回的候选池（融合前的规模）
+    vector-top-k: 20
+    # 向量相似度下限（cosine，1 为完全一致）：低于该值的向量命中直接丢弃。
+    # 语料里《资治通鉴》等大库会挤进每个查询的候选池（实测无关片段相似度仅 0.3 上下），
+    # 靠重排分数过滤不掉，因此在召回路先按相似度截断。
+    vector-threshold: 0.5
+    keyword-top-k: 20
+    # 融合后送入重排器的候选数（重排后仍按 reranker.top-n 截断）
+    fuse-top-k: 15
+    # RRF：score = Σ weight / (k + rank)，只看名次，不需要对齐两路分数量纲
+    # 两路等权：向量池总是取满（threshold=0 时连无关文档也会进池），
+    # 权重偏高会把关键词召回的头部命中整池挤掉，精排交给重排器统一决定
+    rrf-k: 60
+    vector-weight: 1.0
+    keyword-weight: 1.0
+    # 命中块的相邻上下文扩展：小块负责命中，前后各补一块让上下文连续
+    expand-enabled: true
+    expand-radius: 1
+    expand-max-docs: 3
+
+  # 上传原文件的存储：LOCAL（本地目录）或 MINIO（对象存储），可随时切换
+  # 已把 data/uploads 里的存量文件全部迁到 MinIO（对象名 = 磁盘文件名，即 storageRef），故切为 MINIO
+  storage:
+    type: MINIO
+    local:
+      base-dir: ${user.dir}/data/uploads
+    minio:
+      endpoint: http://${MINIO_ENDPOINT:localhost:9000}
+      access-key: ${MINIO_ACCESS_KEY:}
+      secret-key: ${MINIO_SECRET_KEY:}
+      bucket: ${MINIO_BUCKET:ragqa}
+
+  # 服务器本地目录导入的开放控制与路径白名单
+  dir-import:
+    # 是否开放「目录导入」功能：平时保持 false，需要开放时改 true 后重启生效
+    enabled: ${DIR_IMPORT_ENABLED:false}
+    # 仅允许导入该目录及其子目录下的内容（绝对路径），其余一律拒绝
+    base-dir: ${DIR_IMPORT_BASE_DIR:/data/knowledge}
+
+  # 知识库删除的开放控制：删除会连带清除该库的向量块与上传记录，属高风险操作，
+  # 平时保持 false（前端隐藏删除按钮、后端直接拒绝），需要删除时改 true 后重启生效
+  kb:
+    delete-enabled: true
+
+  # 内置管理用户系统：日志诊断建库、诊断知识条目修改、知识库管理等管理功能需登录后使用。
+  # 首次启动时若 admin_user 表无任何账号，自动按 username/password 创建默认管理员；请尽快修改初始密码。
+  # 管理员凭“随机盐:SHA-256”散列存储在 admin_user 表；登录签发内存令牌（Bearer），无第三方认证依赖。
+  admin:
+    username: ${ADMIN_USERNAME:admin}
+    password: ${ADMIN_PASSWORD:admin123}
+    # 登录令牌有效期（毫秒），缺省 8 小时
+    token-ttl-ms: 28800000
+
+  # Neo4j 知识图谱（GraphRAG）：文档入库后由 LLM 抽取实体关系写入图谱，
+  # 问答时图谱关联信息与向量召回结果一起作为上下文送入模型；「知识图谱」页面可查看子图。
+  # 未部署实例时把 enabled 置 false 即可关闭，图谱相关 Bean 不装配，问答链路与原来一致。
+  # 启用步骤：1) 部署 Neo4j 5.x 并改 enabled=true；2) 填好 uri/username/password；
+  #          3) 调用 POST /api/rag/graph/rebuild 或重新上传文档以补建图谱。
+  neo4j:
+    enabled: ${NEO4J_ENABLED:true}
+    # bolt 协议默认 7687 端口；7474 是浏览器 HTTP 端口
+    uri: bolt://${NEO4J_HOST:localhost}:${NEO4J_PORT:7687}
+    username: ${NEO4J_USER:neo4j}
+    password: ${NEO4J_PASSWORD:}
+    database: ${NEO4J_DATABASE:neo4j}
+    # 单个文件最多抽取的文本块数（每块一次 LLM 调用，控制后台成本）
+    extract-max-chunks: 20
+    # 关系抽取批窗口：每 N 个文本块合并一次关系抽取，跨块关系依赖该窗口
+    relation-batch-size: 5
+    # 抽取并发线程数：重建存量数据时提速用（每线程一次 LLM 调用）
+    extract-concurrency: 4
+    # 单次抽取送入 LLM 的字符上限
+    extract-char-limit: 3000
+    # 实体关系抽取专用模型：留空则沿用主对话模型（默认 ollama 的 qwen3-1.7b）。
+    # 抽取在后台异步执行，换更大模型只影响建图速度，不影响入库与问答响应；
+    # 若 profile 切到 deepseek/dashscope，这里要改成对应的模型名或留空。
+    extract-model: modelscope.cn/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
+    # 抽取温度：低温让实体命名与 JSON 结构更稳定
+    extract-temperature: 0.2
+    # 问答时按问题匹配的实体数上限
+    search-limit: 20
+    # 注入问答上下文的图谱三元组与关联原文片段上限
+    max-context-triples: 30
+    max-context-chunks: 4
+
+logging:
+  level:
+    benguo: debug
+    org.springframework.ai: debug
+
+# ============================================================================
+# MinIO 对象存储模式：-Dspring-boot.run.profiles=minio（或 --spring.profiles.active=minio）
+# 上传原文件存 MinIO（对象名 = storageRef），连接信息见基础配置 rag.storage.minio。
+# 基础配置里 rag.storage.type 已是 MINIO，此处显式声明同名 profile，
+# 便于在缺省 profile 列表（mariadb,minio,dashscope）里直观体现存储后端。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: minio
+
+rag:
+  storage:
+    type: MINIO
+
+# ============================================================================
+# SQLite 本地模式：-Dspring-boot.run.profiles=sqlite（或 --spring.profiles.active=sqlite）
+# 使用 sqlite-vec 做向量库、SQLite 存上传元信息，完全去掉 PostgreSQL。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: sqlite
+
+  datasource:
+    # 上传元信息表专用库（与向量库分离，避免 Hibernate 元数据扫描读到 vec0 虚表）
+    url: jdbc:sqlite:${user.dir}/data/rag.db?busy_timeout=8000
+    driver-class-name: org.sqlite.JDBC
+    # SQLite 单文件库无法并发写（后台异步线程与主请求同写会报 SQLITE_BUSY / BUSY_SNAPSHOT）。
+    # 池大小固定 1：所有读写串行化，从根本上消除锁冲突；busy_timeout 兜底等待。
+    hikari:
+      maximum-pool-size: 1
+      connection-init-sql: PRAGMA journal_mode=WAL
+      connection-timeout: 15000
+      initialization-fail-timeout: -1
+
+  jpa:
+    # 关闭 open-in-view：SSE/异步场景下，OSIV 会让 Hibernate 会话全程占用唯一连接
+    # （池 size=1），后台命名线程写库就会超时；关闭后每个 Repository 调用短连接即用即还
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+
+  sql:
+    init:
+      mode: never   # schema.sql 是 PG 语法，SQLite 模式不执行，改由 JPA ddl-auto 建表
+
+  autoconfigure:
+    exclude: org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
+
+rag:
+  vectorstore:
+    # 向量库后端切换开关：sqlitevec（本地）| pgvector（回退）
+    type: sqlitevec
+    sqlite-vec:
+      # 1024 维新库：旧的 data/vec.db（2560 维）保留作备份，不兼容不可复用
+      db-path: ${user.dir}/data/vec_1024.db
+      dll-path: ${user.dir}/data/native/vec0.dll
+      dimensions: 1024
+      metric: cosine
+      table-name: vec_docs
+
+# ============================================================================
+# DeepSeek API 模式：-Dspring.profiles.active=deepseek 或叠加（如 sqlite,deepseek）
+# 推理（生成）改用 DeepSeek API；embedding 与重排仍走本地。
+# 需设置环境变量 DEEPSEEK_API_KEY。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: deepseek
+
+  ai:
+    model:
+      chat: openai       # 生成模型供应商切换为 DeepSeek
+      embedding: ollama  # 向量化保留本地
+    openai:
+      base-url: https://api.deepseek.com
+      api-key: ${DEEPSEEK_API_KEY}
+      chat:
+        options:
+          # V4 系列：deepseek-v4-flash（快） | deepseek-v4-pro（强）
+          model: deepseek-v4-flash
+          temperature: 0.7
+
+rag:
+  neo4j:
+    # 抽取改用 DeepSeek：基础配置里的 Ollama 模型名在 DeepSeek 端点上不可用，
+    # 置空表示沿用主对话模型（deepseek-v4-flash）
+    extract-model: ""
+
+# ============================================================================
+# 阿里云百炼（DashScope）模式：-Dspring.profiles.active=dashscope 或叠加（如 sqlite,dashscope）
+# 对话、向量化、重排三个模型全部改为通过阿里云 API 调用：
+#   - 对话（qwen-flash）：百炼 OpenAI 兼容端点（Chat Completions）
+#   - 向量化（qwen3.7-text-embedding）：百炼 OpenAI 兼容 /embeddings，dimensions=2048 直接输出
+#   - 重排（gte-rerank-v2）：百炼原生 Rerank API（非 OpenAI 兼容，见 RerankerDocumentPostProcessor）
+# 需设置环境变量 DASHSCOPE_API_KEY。
+# 注意：qwen3.7-text-embedding 与本地 Qwen3-Embedding-4B 的向量语义空间不同，不能混用，
+# 切换后需清空向量库（pgvector 清空 vector_store 表 / SQLite 删除 data/vec_1024.db）并重新导入文档。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: dashscope
+
+  ai:
+    model:
+      chat: openai       # 对话模型供应商切换为阿里云（OpenAI 兼容模式）
+      embedding: openai  # 向量化切换为阿里云（OpenAI 兼容模式）
+    openai:
+      # 百炼 OpenAI 兼容模式端点；Spring AI 会自动拼接 /v1/chat/completions 与 /v1/embeddings
+      base-url: https://dashscope.aliyuncs.com/compatible-mode
+      api-key: ${DASHSCOPE_API_KEY}
+      chat:
+        options:
+          model: qwen-flash
+          temperature: 0.7
+      embedding:
+        options:
+          model: qwen3.7-text-embedding
+          # qwen3.7-text-embedding 支持 dimensions 参数（2560/2048/1536/1024/768/512/256），
+          # 此处取 2560 满维直接输出（MRL 最大档，检索质量最高），与 mariadb profile 的
+          # rag.vectorstore.mariadb.dimensions=2560 及 rag.embedding.truncate-dims=2560 保持一致
+          dimensions: 2560
+
+rag:
+  neo4j:
+    # 抽取改用百炼：基础配置里的 Ollama 模型名在百炼端点上不可用，
+    # 置空表示沿用主对话模型（qwen-flash）；想提升抽取质量可改成 qwen-plus / qwen-max
+    extract-model: ""
+  reranker:
+    # 重排走百炼原生 Rerank API（gte-rerank-v2）
+    type: dashscope
+    # 公共域名即可支持 sk-ws- 工作空间 key；端点路径为 /api/v1/services/rerank/text-rerank/text-rerank
+    base-url: https://dashscope.aliyuncs.com
+    api-key: ${DASHSCOPE_API_KEY}
+    model: gte-rerank-v2
+    # gte-rerank-v2 输出 0~1 的相对分数（与 bge-reranker 的 logits 尺度不同），
+    # 相对落差过滤阈值相应调小；设为 0 关闭过滤
+    score-gap: 0.2
+    # 绝对值下限：gte-rerank-v2 分数不稳定——同一批候选里相关段落有时 0.19、有时 0.7，
+    # 无关批次集中在 0.15~0.16，单靠绝对分无法干净切开，故只保留很低的兜底值，
+    # 真正剔除无关文档交给向量相似度阈值（vector-threshold）
+    min-score: 0.1
+
+# ============================================================================
+# 混合模式：百炼向量化/重排 + DeepSeek 生成
+#   -Dspring-boot.run.profiles=dashscope,deepseek-chat
+# 在 dashscope 基础上仅把「生成模型」换成 DeepSeek：向量化（qwen3.7-text-embedding）与
+# 重排（gte-rerank-v2）仍走阿里云百炼，文本语义空间不变，【现有向量库无需重建】。
+# 需同时设置环境变量 DASHSCOPE_API_KEY 与 DEEPSEEK_API_KEY。
+# 说明：Spring AI 的 OpenAI starter 允许 chat / embedding 各自覆盖 base-url 与 api-key
+# （model 级配置优先于 spring.ai.openai 全局配置），故此处只覆盖 chat 一层即可。
+# 该段置于 dashscope 之后，配合 profile 顺序 dashscope,deepseek-chat，后者覆盖前者。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: deepseek-chat
+
+  ai:
+    openai:
+      chat:
+        # 仅覆盖 chat 的连接信息与模型；embedding 继续沿用上面的百炼端点
+        base-url: https://api.deepseek.com
+        api-key: ${DEEPSEEK_API_KEY}
+        options:
+          # V4 系列：deepseek-v4-flash（快） | deepseek-v4-pro（更强，回答质量更好、更慢更贵）
+          model: deepseek-v4-flash
+          temperature: 0.7
+
+# ============================================================================
+# MariaDB 13 向量库模式：-Dspring.profiles.active=mariadb 或叠加（如 mariadb,deepseek）
+# 使用 MariaDB 13 原生 VECTOR 类型 + MHNSW 向量索引，元信息表也存同一实例。
+# 已实测：维度上限 16383，可承载 Qwen3-Embedding-4B 完整 2560 维（无需 MRL 截断）；
+# 余弦 MHNSW 索引必须在建索引时设置 mhnsw_default_distance='cosine' 才能命中索引
+# （由 MariaDbVectorStore 初始化自动处理）。
+# ============================================================================
+---
+spring:
+  config:
+    activate:
+      on-profile: mariadb
+
+  datasource:
+    # 元信息表与向量表共用的 MariaDB 实例（连接信息走环境变量）。
+    # Hikari connection-init-sql 在每个物理连接建立时执行，固定每个连接 ef_search=40：
+    # 需保持 8GB buffer pool + 无 full scan，且不依赖服务器进程重启/配置文件。
+    url: jdbc:mariadb://${MARIADB_HOST:localhost}:${MARIADB_PORT:3306}/${MARIADB_DATABASE:ragqa}
+    username: ${MARIADB_USER:root}
+    password: ${MARIADB_PASSWORD:}
+    driver-class-name: org.mariadb.jdbc.Driver
+
+  hikari:
+    # 每个物理连接建立时执行，固定该连接 ef_search=40（MariaDB 会把 SET SESSION 落在此连接）
+    connection-init-sql: SET SESSION mhnsw_ef_search=40
+    maximum-pool-size: 10
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    database-platform: org.hibernate.dialect.MariaDBDialect
+
+  sql:
+    init:
+      mode: never   # schema.sql 是 PG 语法，MariaDB 模式不执行，改由 JPA ddl-auto 建表
+
+  autoconfigure:
+    exclude: org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
+
+rag:
+  vectorstore:
+    # 向量库后端切换开关：mariadb | sqlitevec（本地）| pgvector（回退）
+    type: mariadb
+    mariadb:
+      # 2560 维（Qwen3-Embedding-4B 原始输出，MariaDB 上限 16383，无需截断）
+      dimensions: 2560
+      metric: cosine
+      table-name: vec_docs
+      index-name: idx_vec_cosine
+      # 带知识库过滤时的向量候选池规模：MHNSW 不支持过滤下推，过滤在候选池内内存完成。
+      # 默认 2000（检索 ~0.3-1.6s）；目标库占语料比例极低时可调大保召回，追求速度可调小。
+      filter-candidate-k: 2000
+  embedding:
+    # 不再 MRL 截断：直接用满 2560 维。仍经 TruncatingEmbeddingModel 归一化（同写入/查询变换）
+    truncate-dims: 2560
