@@ -2,6 +2,8 @@
 
 一个面向中文技术文档的 **RAG 知识库问答服务**：支持多知识库管理、混合检索、重排、GraphRAG 知识图谱、文档在线预览与图片 OCR，前后端分离部署。
 
+[English](README.en.md) | **简体中文**
+
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![java](https://img.shields.io/badge/Java-17-orange)
 ![spring boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen)
@@ -43,6 +45,10 @@
 - 内置管理员体系：`admin_user` 表存「随机盐 + SHA-256」散列，登录签发 Bearer 令牌（内存态，可配置有效期）
 - 管理类接口通过拦截器 + `@RequireAdmin` 注解保护
 - 目录导入与知识库删除等高危能力默认可控开关
+
+### 国际化（i18n）
+- 界面支持**简体中文**与**英文**，顶栏下拉即可切换，无需刷新页面
+- 所选语言同时驱动三处：Element Plus 组件语言包、后端提示文案（`Accept-Language`；SSE 接口无法自定义请求头，改用 `lang` 查询参数）、以及大模型的作答语言
 
 ---
 
